@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>叫！Bark Battle — Online 3D PvP Dog Barking Arena</title>
+    <meta
+      name="description"
+      content="Online 3D Three.js player-vs-player barking battle game. Bark like your dog breed and let real-time acoustic analysis decide the alpha!"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bangers&family=Noto+Sans+JP:wght@700;900&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Fullscreen Three.js 3D Arena -->
+      <div id="arena-canvas-host" aria-label="3D Bark Battle Arena"></div>
+
+      <!-- Subtle sepia vignette matching reference aesthetic -->
+      <div class="arena-vignette"></div>
+
+      <!-- Top Battle HUD (always shown during Countdown / Fighting / Result) -->
+      <header id="battle-hud" class="battle-hud hidden">
+        <div class="hud-top-row">
+          <div class="hud-player-label left">
+            <span id="hud-p1-name" class="player-tag">Player 1</span>
+            <span id="hud-p1-breed" class="breed-tag">Pomeranian</span>
+          </div>
+
+          <div class="tug-bar-wrap">
+            <div class="tug-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+              <div id="tug-left-fill" class="tug-left-fill" style="width: 50%"></div>
+              <div id="tug-right-fill" class="tug-right-fill" style="width: 50%"></div>
+              <div id="tug-needle" class="tug-needle" style="left: 50%">
+                <span class="tug-needle-ring"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-player-label right">
+            <span id="hud-p2-breed" class="breed-tag">Shiba Inu</span>
+            <span id="hud-p2-name" class="player-tag">Player 2</span>
+          </div>
+        </div>
+
+        <div class="hud-sub-row">
+          <div id="p1-combo-strip" class="combo-strip left" aria-label="Left player combo"></div>
+          <div id="round-timer" class="round-timer">30</div>
+          <div id="p2-combo-strip" class="combo-strip right" aria-label="Right player combo"></div>
+        </div>
+      </header>
+
+      <!-- Center Comic "叫！" Burst & Countdown -->
+      <div id="center-burst" class="center-burst hidden">
+        <div id="center-kanji" class="center-kanji">叫！</div>
+        <div id="center-callout" class="center-callout hidden"></div>
+      </div>
+
+      <!-- Bottom Live Telemetry HUD (shown during Fighting) -->
+      <footer id="fight-footer" class="fight-footer hidden">
+        <div id="p1-telemetry-card" class="telemetry-card left">
+          <div class="tel-header">
+            <span class="tel-title" id="p1-tel-title">YOU</span>
+            <span class="tel-score" id="p1-tel-score">0% FIT</span>
+          </div>
+          <div class="tel-bars">
+            <div class="mini-metric"><span>Pitch</span><div class="bar-track"><div id="p1-bar-pitch" class="bar-fill"></div></div></div>
+            <div class="mini-metric"><span>Tone</span><div class="bar-track"><div id="p1-bar-tone" class="bar-fill"></div></div></div>
+            <div class="mini-metric"><span>Bark</span><div class="bar-track"><div id="p1-bar-auth" class="bar-fill"></div></div></div>
+          </div>
+          <div id="p1-tel-hint" class="tel-hint">Bark into your mic!</div>
+        </div>
+
+        <div class="fight-controls-mid">
+          <button id="btn-toggle-voice" class="comic-btn small secondary" type="button">
+            🔊 Opponent Voice: ON
+          </button>
+          <div id="fight-mode-pill" class="mode-pill">Breed Match</div>
+        </div>
+
+        <div id="p2-telemetry-card" class="telemetry-card right">
+          <div class="tel-header">
+            <span class="tel-score" id="p2-tel-score">0% FIT</span>
+            <span class="tel-title" id="p2-tel-title">OPPONENT</span>
+          </div>
+          <div class="tel-bars">
+            <div class="mini-metric"><span>Pitch</span><div class="bar-track"><div id="p2-bar-pitch" class="bar-fill"></div></div></div>
+            <div class="mini-metric"><span>Tone</span><div class="bar-track"><div id="p2-bar-tone" class="bar-fill"></div></div></div>
+            <div class="mini-metric"><span>Bark</span><div class="bar-track"><div id="p2-bar-auth" class="bar-fill"></div></div></div>
+          </div>
+          <div id="p2-tel-hint" class="tel-hint">Waiting for bark...</div>
+        </div>
+      </footer>
+
+      <!-- Entry Screen: Create / Join Room + Mic Calibration + Breed Picker -->
+      <main id="entry-screen" class="overlay-screen">
+        <section class="parchment-panel entry-panel">
+          <div class="title-lockup">
+            <div class="title-kanji">叫！</div>
+            <div>
+              <h1 class="game-title">BARK BATTLE</h1>
+              <p class="game-subtitle">Online 3D PvP — Bark like a dog, win by acoustic breed similarity!</p>
+            </div>
+            <div id="ws-status-pill" class="ws-pill offline">Connecting...</div>
+          </div>
+
+          <div class="entry-grid">
+            <div class="entry-col">
+              <label class="field-label" for="input-player-name">Fighter Name</label>
+              <input id="input-player-name" class="comic-input" type="text" maxlength="18" placeholder="AlphaBarker" value="Doggo 1" />
+
+              <label class="field-label" for="breed-grid">Choose Your Dog Kind</label>
+              <div id="breed-grid" class="breed-grid"></div>
+              <div id="selected-breed-hint" class="breed-hint-box"></div>
+            </div>
+
+            <div class="entry-col">
+              <div class="mic-test-card">
+                <div class="mic-card-top">
+                  <span class="field-label" style="margin:0">Microphone &amp; Bark Check</span>
+                  <button id="btn-enable-mic" class="comic-btn small" type="button">🎙 Enable Mic</button>
+                </div>
+                <div class="mic-meter-row">
+                  <div class="mic-meter-track">
+                    <div id="lobby-mic-fill" class="mic-meter-fill"></div>
+                  </div>
+                  <span id="lobby-sim-badge" class="sim-badge">--%</span>
+                </div>
+                <div id="lobby-mic-status" class="mic-status-text">
+                  Enable mic to test how closely your bark matches your breed.
+                </div>
+              </div>
+
+              <div class="room-actions-card">
+                <button id="btn-create-room" class="comic-btn primary full" type="button">
+                  Create Online Battle Room
+                </button>
+                <div class="divider-or"><span>OR JOIN WITH CODE</span></div>
+                <div class="join-row">
+                  <input id="input-room-code" class="comic-input code-input" type="text" maxlength="6" placeholder="ROOM CODE" />
+                  <button id="btn-join-room" class="comic-btn accent" type="button">Join</button>
+                </div>
+              </div>
+
+              <div id="entry-error" class="error-banner hidden"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Waiting Room Lobby Overlay (before countdown starts) -->
+      <section id="room-lobby-screen" class="overlay-screen top-docked hidden">
+        <div class="parchment-panel room-panel">
+          <div class="room-header">
+            <div class="room-code-box">
+              <span class="room-code-label">ROOM CODE</span>
+              <span id="lobby-room-code" class="room-code-val">-----</span>
+              <button id="btn-copy-invite" class="comic-btn small secondary" type="button">Copy Invite Link</button>
+            </div>
+
+            <div class="room-settings-bar">
+              <label class="inline-setting">
+                <span>Scoring:</span>
+                <select id="select-match-mode" class="comic-select">
+                  <option value="breed_target">Target Breed Match</option>
+                  <option value="freestyle">Freestyle (Any Dog Kind)</option>
+                </select>
+              </label>
+              <label class="inline-setting">
+                <span>Round:</span>
+                <select id="select-round-seconds" class="comic-select">
+                  <option value="20">20s</option>
+                  <option value="30" selected>30s</option>
+                  <option value="45">45s</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="fighters-row">
+            <div id="slot-card-0" class="fighter-slot-card">
+              <div class="slot-badge">LEFT CORNER</div>
+              <div id="slot0-name" class="slot-name">Waiting...</div>
+              <div id="slot0-breed" class="slot-breed">--</div>
+              <div id="slot0-ready" class="slot-ready-pill">Not Ready</div>
+            </div>
+
+            <div class="vs-emblem">VS</div>
+
+            <div id="slot-card-1" class="fighter-slot-card">
+              <div class="slot-badge">RIGHT CORNER</div>
+              <div id="slot1-name" class="slot-name">Waiting for Opponent...</div>
+              <div id="slot1-breed" class="slot-breed">Share code to invite!</div>
+              <div id="slot1-ready" class="slot-ready-pill">Waiting</div>
+            </div>
+          </div>
+
+          <div class="lobby-breed-switcher">
+            <span class="field-label" style="margin:0">Switch Breed:</span>
+            <div id="lobby-breed-pills" class="breed-pill-row"></div>
+          </div>
+
+          <div class="room-footer-actions">
+            <button id="btn-lobby-mic" class="comic-btn secondary" type="button">🎙 Mic Check</button>
+            <button id="btn-ready-toggle" class="comic-btn primary large" type="button">READY TO BARK!</button>
+          </div>
+          <div id="room-notice" class="notice-text"></div>
+        </div>
+      </section>
+
+      <!-- Post-Match Result Overlay -->
+      <section id="result-screen" class="overlay-screen hidden">
+        <div class="parchment-panel result-panel">
+          <div id="result-badge" class="result-badge">VICTORY!</div>
+          <h2 id="result-headline" class="result-headline">Player 1 Wins the Plaza!</h2>
+          <p id="result-subline" class="result-subline"></p>
+
+          <div class="result-stats-grid">
+            <div id="result-card-0" class="result-player-card"></div>
+            <div id="result-card-1" class="result-player-card"></div>
+          </div>
+
+          <div class="result-actions">
+            <button id="btn-rematch" class="comic-btn primary large" type="button">Rematch in Same Room</button>
+            <button id="btn-leave-room" class="comic-btn secondary" type="button">Back to Title</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

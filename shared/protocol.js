@@ -1,0 +1,35 @@
+export const MATCH_MODES = {
+  BREED_TARGET: 'breed_target',
+  FREESTYLE: 'freestyle'
+};
+
+export const ROOM_STATES = {
+  LOBBY: 'lobby',
+  COUNTDOWN: 'countdown',
+  FIGHTING: 'fighting',
+  FINISHED: 'finished'
+};
+
+export const DEFAULT_ROUND_SECONDS = 30;
+export const KO_BALANCE_THRESHOLD = 96; // P1 wins immediately at >=96, P2 at <=4
+export const COUNTDOWN_SECONDS = 3;
+
+export const MSG = {
+  // Client -> Server
+  CREATE_ROOM: 'create_room',
+  JOIN_ROOM: 'join_room',
+  UPDATE_PLAYER: 'update_player',
+  SET_SETTINGS: 'set_settings',
+  SET_READY: 'set_ready',
+  BARK_TELEMETRY: 'bark_telemetry',
+  REMATCH: 'rematch',
+  RTC_SIGNAL: 'rtc_signal',
+  PING: 'ping',
+
+  // Server -> Client
+  ROOM_STATE: 'room_state',
+  OPPONENT_BARK: 'opponent_bark',
+  MATCH_RESULT: 'match_result',
+  ERROR: 'error',
+  PONG: 'pong'
+};

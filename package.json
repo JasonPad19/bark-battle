@@ -1,0 +1,20 @@
+{
+  "name": "bark-battle",
+  "version": "1.0.0",
+  "description": "Three.js online PvP dog-barking battle game with real-time Web Audio breed-similarity scoring",
+  "type": "module",
+  "scripts": {
+    "dev": "node server/dev.js",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "three": "^0.170.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0",
+    "vitest": "^2.1.8"
+  }
+}
