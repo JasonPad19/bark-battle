@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   BarkAnalyzer,
   computeCanineAuthenticity,
+  computeSpectralFlux,
+  computeSpectralStats,
+  dbBinsToLinearMagnitudes,
   estimatePitchAndHarmonicity
 } from '../src/audio/barkAnalyzer.js';
 import { computeBreedSimilarity, identifyBestBreed } from '../shared/breeds.js';
@@ -41,6 +44,21 @@ function synthesizeSpectrum(centroidHz, fftSize = 2048, sampleRate = 44100, flat
 }
 
 describe('BarkAnalyzer & Dog Breed Similarity', () => {
+  it('converts dBFS bins to linear magnitudes and suppresses noise floor', () => {
+    const dbBins = new Float32Array(1024).fill(-85); // quiet floor
+    // Strong Bulldog energy near ~650 Hz (bin ~30 at 44100/2048)
+    dbBins[30] = -12;
+    dbBins[31] = -14;
+
+    const linear = dbBinsToLinearMagnitudes(dbBins);
+    expect(linear[500]).toBe(0);
+    expect(linear[30]).toBeGreaterThan(0.2);
+
+    const spectral = computeSpectralStats(linear, 44100, 2048);
+    expect(spectral.centroidHz).toBeGreaterThan(550);
+    expect(spectral.centroidHz).toBeLessThan(800);
+  });
+
   it('estimates pitch accurately for canine bark frequencies', () => {
     const shibaWave = synthesizeWaveform(380);
     const { f0Hz, harmonicity } = estimatePitchAndHarmonicity(shibaWave, 44100);
@@ -49,7 +67,7 @@ describe('BarkAnalyzer & Dog Breed Similarity', () => {
     expect(harmonicity).toBeGreaterThan(0.8);
   });
 
-  it('penalizes pure unvoiced noise vs harmonic vocalized barks', () => {
+  it('penalizes unvoiced noise and speech-like ML detections vs crisp barks', () => {
     const noisyAuth = computeCanineAuthenticity({
       rms: 0.2,
       harmonicity: 0.1,
@@ -58,7 +76,20 @@ describe('BarkAnalyzer & Dog Breed Similarity', () => {
       zcr: 0.4,
       durationMs: 180,
       pitchGlide: 0.1,
-      attackSharpness: 0.4
+      attackSharpness: 0.4,
+      spectralFlux: 0.1
+    });
+    const speechAuth = computeCanineAuthenticity({
+      rms: 0.22,
+      harmonicity: 0.65,
+      centroidHz: 950,
+      spectralFlatness: 0.22,
+      zcr: 0.08,
+      durationMs: 280,
+      pitchGlide: 0.25,
+      attackSharpness: 0.45,
+      spectralFlux: 0.2,
+      mlAdjustment: { dogScore: 0.01, speechScore: 0.78 }
     });
     const barkAuth = computeCanineAuthenticity({
       rms: 0.22,
@@ -68,10 +99,20 @@ describe('BarkAnalyzer & Dog Breed Similarity', () => {
       zcr: 0.08,
       durationMs: 170,
       pitchGlide: 0.45,
-      attackSharpness: 0.9
+      attackSharpness: 0.9,
+      spectralFlux: 0.75,
+      mlAdjustment: { dogScore: 0.62, speechScore: 0.04 }
     });
-    expect(barkAuth).toBeGreaterThan(0.75);
+    expect(barkAuth).toBeGreaterThan(0.8);
+    expect(speechAuth).toBeLessThan(barkAuth - 0.25);
     expect(noisyAuth).toBeLessThan(0.3);
+  });
+
+  it('computes positive spectral flux on bark onset', () => {
+    const quiet = new Float32Array(512).fill(0.01);
+    const burst = synthesizeSpectrum(1300, 1024);
+    const flux = computeSpectralFlux(burst, quiet);
+    expect(flux).toBeGreaterThan(0.8);
   });
 
   it('distinguishes Bulldog deep woofs from Chihuahua high yaps', () => {
@@ -106,10 +147,8 @@ describe('BarkAnalyzer & Dog Breed Similarity', () => {
     const quiet = new Float32Array(2048);
     const flatSpec = new Float32Array(1024);
 
-    // Silence baseline
     analyzer.analyzeBuffers(quiet, flatSpec, 44100, 2048, 1000);
 
-    // Bark onset + sustain + release
     const pomWave = synthesizeWaveform(540);
     const pomSpec = synthesizeSpectrum(1750);
     analyzer.analyzeBuffers(pomWave, pomSpec, 44100, 2048, 1050);

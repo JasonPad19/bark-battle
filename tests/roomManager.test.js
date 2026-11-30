@@ -22,12 +22,11 @@ describe('RoomManager', () => {
     mgr.setReady('p2', true, 1000);
     expect(room.state).toBe(ROOM_STATES.COUNTDOWN);
 
-    // Advance 3.1s -> FIGHTING
     mgr.tick(4150);
     expect(room.state).toBe(ROOM_STATES.FIGHTING);
   });
 
-  it('pushes tug-of-war balance toward the player with authentic dog-like barks', () => {
+  it('rejects low-authenticity noise and ensures quality dog barks beat rapid low-quality spam', () => {
     const mgr = new RoomManager();
     const room = mgr.createRoom('p1', { name: 'Alice', breedId: 'pomeranian' });
     mgr.joinRoom('p2', room.code, { name: 'Bob', breedId: 'shiba' });
@@ -36,36 +35,65 @@ describe('RoomManager', () => {
     mgr.setReady('p2', true, 1000);
     mgr.tick(4100);
 
-    // P1 lands a great Pomeranian bark burst
-    mgr.processBarkTelemetry(
-      'p1',
-      {
-        volume: 0.75,
-        jawOpen: 0.85,
-        authenticity: 0.9,
-        breedSimilarity: 0.92,
-        matchedBreedId: 'pomeranian',
-        isBarkBurst: true
-      },
-      4500
-    );
-    expect(room.balance).toBeGreaterThan(54);
-
-    // P2 emits noisy non-dog breath (low authenticity) -> should not move bar
-    const prevBalance = room.balance;
+    // P2 emits noisy speech (<0.36 authenticity) -> zero bar movement
     mgr.processBarkTelemetry(
       'p2',
       {
         volume: 0.95,
         jawOpen: 0.9,
-        authenticity: 0.1,
-        breedSimilarity: 0.2,
+        authenticity: 0.31,
+        breedSimilarity: 0.7,
         matchedBreedId: 'shiba',
         isBarkBurst: true
       },
-      4600
+      4400
     );
-    expect(room.balance).toBe(prevBalance);
+    expect(room.balance).toBe(50);
+
+    // P2 spams 6 mediocre noises (44% similarity) within ~1.3s
+    for (let i = 0; i < 6; i++) {
+      mgr.processBarkTelemetry(
+        'p2',
+        {
+          volume: 0.95,
+          jawOpen: 0.9,
+          authenticity: 0.42,
+          breedSimilarity: 0.44,
+          matchedBreedId: 'shiba',
+          isBarkBurst: true
+        },
+        4600 + i * 220
+      );
+    }
+
+    // P1 lands just 2 spot-on Pomeranian barks (92% similarity, normal volume)
+    mgr.processBarkTelemetry(
+      'p1',
+      {
+        volume: 0.55,
+        jawOpen: 0.8,
+        authenticity: 0.9,
+        breedSimilarity: 0.92,
+        matchedBreedId: 'pomeranian',
+        isBarkBurst: true
+      },
+      5900
+    );
+    mgr.processBarkTelemetry(
+      'p1',
+      {
+        volume: 0.55,
+        jawOpen: 0.8,
+        authenticity: 0.91,
+        breedSimilarity: 0.93,
+        matchedBreedId: 'pomeranian',
+        isBarkBurst: true
+      },
+      6250
+    );
+
+    // Quality beats quantity/loudness spam!
+    expect(room.balance).toBeGreaterThan(51);
   });
 
   it('declares winner on timer end and resets cleanly on rematch', () => {
@@ -80,7 +108,7 @@ describe('RoomManager', () => {
     mgr.processBarkTelemetry(
       'p2',
       {
-        volume: 0.8,
+        volume: 0.7,
         jawOpen: 0.85,
         authenticity: 0.88,
         breedSimilarity: 0.9,

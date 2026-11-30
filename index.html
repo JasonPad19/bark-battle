@@ -32,7 +32,7 @@
           </div>
 
           <div class="tug-bar-wrap">
-            <div class="tug-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+            <div id="tug-bar" class="tug-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
               <div id="tug-left-fill" class="tug-left-fill" style="width: 50%"></div>
               <div id="tug-right-fill" class="tug-right-fill" style="width: 50%"></div>
               <div id="tug-needle" class="tug-needle" style="left: 50%">
@@ -53,6 +53,9 @@
           <div id="p2-combo-strip" class="combo-strip right" aria-label="Right player combo"></div>
         </div>
       </header>
+
+      <!-- Floating Per-Bark Score Popups -->
+      <div id="floating-popups" class="floating-popups" aria-hidden="true"></div>
 
       <!-- Center Comic "叫！" Burst & Countdown -->
       <div id="center-burst" class="center-burst hidden">
@@ -115,7 +118,12 @@
 
               <label class="field-label" for="breed-grid">Choose Your Dog Kind</label>
               <div id="breed-grid" class="breed-grid"></div>
-              <div id="selected-breed-hint" class="breed-hint-box"></div>
+              <div class="breed-hint-row">
+                <div id="selected-breed-hint" class="breed-hint-box"></div>
+                <button id="btn-sample-bark" class="comic-btn small accent" type="button" title="Hear sample bark for this breed">
+                  🔊 Hear Bark
+                </button>
+              </div>
             </div>
 
             <div class="entry-col">
@@ -124,6 +132,7 @@
                   <span class="field-label" style="margin:0">Microphone &amp; Bark Check</span>
                   <button id="btn-enable-mic" class="comic-btn small" type="button">🎙 Enable Mic</button>
                 </div>
+                <select id="select-mic-device" class="comic-select mic-select hidden" aria-label="Microphone device"></select>
                 <div class="mic-meter-row">
                   <div class="mic-meter-track">
                     <div id="lobby-mic-fill" class="mic-meter-fill"></div>
@@ -144,6 +153,9 @@
                   <input id="input-room-code" class="comic-input code-input" type="text" maxlength="6" placeholder="ROOM CODE" />
                   <button id="btn-join-room" class="comic-btn accent" type="button">Join</button>
                 </div>
+                <button id="btn-solo-practice" class="comic-btn secondary full small" type="button" style="margin-top:10px">
+                  🤖 Solo Warm-Up vs. AI Dog
+                </button>
               </div>
 
               <div id="entry-error" class="error-banner hidden"></div>
@@ -205,7 +217,10 @@
           </div>
 
           <div class="room-footer-actions">
-            <button id="btn-lobby-mic" class="comic-btn secondary" type="button">🎙 Mic Check</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button id="btn-lobby-mic" class="comic-btn secondary" type="button">🎙 Mic Check</button>
+              <button id="btn-lobby-sample-bark" class="comic-btn accent" type="button">🔊 Hear Target Bark</button>
+            </div>
             <button id="btn-ready-toggle" class="comic-btn primary large" type="button">READY TO BARK!</button>
           </div>
           <div id="room-notice" class="notice-text"></div>

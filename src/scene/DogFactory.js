@@ -300,6 +300,7 @@ export function createDogRig(breedId = 'pomeranian') {
       barkIntensity: 0,
       targetBark: 0,
       burstFlash: 0,
+      hitRecoil: 0,
       phase: Math.random() * Math.PI * 2,
       resultState: 'idle' // 'idle' | 'winner' | 'loser'
     }
@@ -310,6 +311,7 @@ export function updateDogRig(rig, dt, elapsed) {
   const s = rig.state;
   s.barkIntensity += (s.targetBark - s.barkIntensity) * Math.min(1, dt * 18);
   s.burstFlash = Math.max(0, s.burstFlash - dt * 4.5);
+  s.hitRecoil = Math.max(0, s.hitRecoil - dt * 5.2);
 
   const bark = Math.max(s.barkIntensity, s.burstFlash * 0.85);
   const wagSpeed = 5 + bark * 14 + (s.resultState === 'winner' ? 10 : 0);
@@ -322,11 +324,11 @@ export function updateDogRig(rig, dt, elapsed) {
   // Head rears back slightly and shakes with bark energy
   const shakeX = bark > 0.2 ? Math.sin(elapsed * 48) * bark * 0.06 : 0;
   const shakeY = bark > 0.2 ? Math.cos(elapsed * 42) * bark * 0.05 : 0;
-  rig.headPivot.rotation.z = 0.06 + bark * 0.22 + shakeX;
+  rig.headPivot.rotation.z = 0.06 + bark * 0.22 + shakeX - s.hitRecoil * 0.28;
   rig.headPivot.rotation.y = shakeY;
 
   // Crazy eyes pop wider on bark!
-  const eyePop = 1 + bark * 0.28;
+  const eyePop = 1 + bark * 0.28 + s.hitRecoil * 0.18;
   for (const eye of rig.eyes) {
     eye.scale.setScalar(eyePop);
   }
@@ -346,7 +348,7 @@ export function updateDogRig(rig, dt, elapsed) {
     rig.maneGroup.scale.setScalar(1 + bark * 0.14);
   }
 
-  // Body lunge / idle breathing / victory hop / defeat slump
+  // Body lunge / recoil / idle breathing / victory hop / defeat slump
   if (s.resultState === 'winner') {
     const hop = Math.abs(Math.sin(elapsed * 7.5 + s.phase)) * 0.42;
     rig.bodyPivot.position.y = 0.62 + hop;
@@ -358,10 +360,10 @@ export function updateDogRig(rig, dt, elapsed) {
     rig.jawPivot.rotation.z = -0.25;
   } else {
     const breath = Math.sin(elapsed * 3.2 + s.phase) * 0.025;
-    const lunge = bark * 0.16;
+    const lunge = bark * 0.16 - s.hitRecoil * 0.26;
     rig.bodyPivot.position.y = 0.62 + breath + bark * 0.08;
     rig.bodyPivot.position.x = lunge;
-    rig.bodyPivot.rotation.z = bark * 0.12;
+    rig.bodyPivot.rotation.z = bark * 0.12 - s.hitRecoil * 0.24;
   }
 
   // Legs stomp slightly when barking

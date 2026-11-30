@@ -402,6 +402,10 @@ export class BarkArenaScene {
         intensity: jawOpen
       });
       this.shakeIntensity = Math.min(0.22, this.shakeIntensity + 0.04 + similarity * 0.08);
+      if (similarity >= 0.58) {
+        const opp = this.dogs[slot === 0 ? 1 : 0];
+        if (opp) opp.state.hitRecoil = Math.min(1, 0.35 + similarity * 0.65);
+      }
     }
   }
 

@@ -536,8 +536,57 @@ body,
   color: #6b432b;
 }
 
+.tug-bar.danger {
+  box-shadow: 0 0 18px rgba(224, 55, 40, 0.85), 0 4px 0 rgba(34, 20, 15, 0.55);
+  animation: dangerPulse 0.45s infinite alternate;
+}
+
+@keyframes dangerPulse {
+  from { border-color: var(--ink); }
+  to { border-color: #ff4a33; }
+}
+
+.floating-popups {
+  position: fixed;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.bark-hit-popup {
+  position: absolute;
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  letter-spacing: 0.8px;
+  color: #ffe285;
+  -webkit-text-stroke: 2px var(--ink);
+  text-shadow: 0 3px 0 var(--ink);
+  animation: floatHitUp 950ms ease-out forwards;
+  white-space: nowrap;
+}
+
+.bark-hit-popup.crit {
+  font-size: 2.2rem;
+  color: #ff5b3b;
+}
+
+@keyframes floatHitUp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 12px) scale(0.75);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -6px) scale(1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -74px) scale(0.95);
+  }
+}
+
 .breed-hint-box {
-  margin-top: 8px;
   padding: 8px 10px;
   background: rgba(255, 250, 241, 0.85);
   border: 2px solid rgba(34, 20, 15, 0.35);
@@ -545,6 +594,23 @@ body,
   font-size: 0.8rem;
   font-weight: 700;
   color: #4f2f1e;
+}
+
+.breed-hint-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.breed-hint-row .breed-hint-box {
+  flex: 1;
+  margin-top: 0;
+}
+
+.mic-select {
+  width: 100%;
+  margin-bottom: 8px;
 }
 
 .mic-test-card,

@@ -1,8 +1,41 @@
 import { computeBreedSimilarity, identifyBestBreed, BREEDS } from '../../shared/breeds.js';
 import { MATCH_MODES } from '../../shared/protocol.js';
+import { YamnetVerifier } from './yamnetVerifier.js';
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
+}
+
+/**
+ * Converts Web Audio getFloatFrequencyData() dBFS bins to linear amplitude magnitudes,
+ * suppressing bins below the -76 dB noise floor so quiet high bins don't skew centroid.
+ */
+export function dbBinsToLinearMagnitudes(dbBins, outBuf = null, floorDb = -76) {
+  const out = outBuf || new Float32Array(dbBins.length);
+  for (let i = 0; i < dbBins.length; i++) {
+    const db = dbBins[i];
+    if (!Number.isFinite(db) || db <= floorDb) {
+      out[i] = 0;
+    } else {
+      out[i] = Math.pow(10, clamp(db, floorDb, 0) / 20);
+    }
+  }
+  return out;
+}
+
+/**
+ * Computes half-wave rectified spectral flux between consecutive magnitude spectra.
+ */
+export function computeSpectralFlux(currMag, prevMag) {
+  if (!prevMag || prevMag.length !== currMag.length) return 0;
+  let flux = 0;
+  let energy = 0;
+  for (let i = 1; i < currMag.length; i++) {
+    const diff = currMag[i] - prevMag[i];
+    if (diff > 0) flux += diff;
+    energy += currMag[i];
+  }
+  return energy > 1e-6 ? clamp(flux / energy, 0, 1) : 0;
 }
 
 /**
@@ -37,7 +70,6 @@ export function estimatePitchAndHarmonicity(samples, sampleRate = 44100) {
     return { f0Hz: 0, harmonicity: 0 };
   }
 
-  // Remove DC offset
   let mean = 0;
   for (let i = 0; i < n; i++) mean += samples[i];
   mean /= n;
@@ -79,7 +111,6 @@ export function estimatePitchAndHarmonicity(samples, sampleRate = 44100) {
     }
   }
 
-  // Prefer the earliest strong harmonic peak (avoids octave-down errors)
   const threshold = Math.max(0.45, bestCorr * 0.86);
   let chosenLag = bestLag;
   for (let lag = minLag + 1; lag < bestLag; lag++) {
@@ -93,7 +124,6 @@ export function estimatePitchAndHarmonicity(samples, sampleRate = 44100) {
     }
   }
 
-  // Parabolic refinement around chosenLag
   let refinedLag = chosenLag;
   if (chosenLag > minLag && chosenLag < maxLag) {
     const prev = corrValues[chosenLag - 1];
@@ -112,7 +142,7 @@ export function estimatePitchAndHarmonicity(samples, sampleRate = 44100) {
 
 /**
  * Computes spectral centroid (Hz), band balance, and spectral flatness
- * from linear magnitude or dB FFT bins.
+ * from linear amplitude magnitudes.
  */
 export function computeSpectralStats(freqMagnitudes, sampleRate = 44100, fftSize = 2048) {
   const binHz = sampleRate / fftSize;
@@ -127,15 +157,16 @@ export function computeSpectralStats(freqMagnitudes, sampleRate = 44100, fftSize
   for (let i = 1; i < freqMagnitudes.length; i++) {
     const freq = i * binHz;
     if (freq > 6000) break;
-    const mag = Math.max(1e-7, freqMagnitudes[i]);
-    weightedSum += freq * mag;
-    magSum += mag;
+    const rawMag = freqMagnitudes[i];
+    const mag = Math.max(1e-7, rawMag);
+    weightedSum += freq * rawMag;
+    magSum += rawMag;
     logSum += Math.log(mag);
     validBins++;
 
-    if (freq < 350) lowEnergy += mag;
-    else if (freq < 1400) midEnergy += mag;
-    else highEnergy += mag;
+    if (freq < 350) lowEnergy += rawMag;
+    else if (freq < 1400) midEnergy += rawMag;
+    else highEnergy += rawMag;
   }
 
   const centroidHz = magSum > 1e-6 ? weightedSum / magSum : 0;
@@ -155,7 +186,7 @@ export function computeSpectralStats(freqMagnitudes, sampleRate = 44100, fftSize
 
 /**
  * Computes how authentically a sound burst resembles a canine vocalization
- * rather than background hiss, flat drone, or mic bump.
+ * rather than background hiss, flat drone, human speech, or mic bumps.
  */
 export function computeCanineAuthenticity({
   rms,
@@ -165,49 +196,55 @@ export function computeCanineAuthenticity({
   zcr,
   durationMs,
   pitchGlide,
-  attackSharpness
+  attackSharpness,
+  spectralFlux = 0.35,
+  mlAdjustment = null
 }) {
   if (rms < 0.015) return 0;
 
-  // Real vocalizations have harmonic periodicity (even raspy growls > 0.28)
-  const harmonicScore = clamp((harmonicity - 0.16) / 0.52, 0, 1);
+  const harmonicScore = clamp((harmonicity - 0.18) / 0.54, 0, 1);
+  const tonalContrast = clamp(1 - spectralFlatness * 1.2, 0, 1);
 
-  // Wind/blowing has high spectral flatness & low harmonicity; tonal barks have lower flatness
-  const tonalContrast = clamp(1 - spectralFlatness * 1.15, 0, 1);
-
-  // Canine formants sit comfortably in 220 Hz - 3000 Hz
   let bandScore = 0;
-  if (centroidHz >= 220 && centroidHz <= 3200) {
+  if (centroidHz >= 210 && centroidHz <= 3200) {
     bandScore = 1;
   } else if (centroidHz > 100 && centroidHz < 4200) {
-    bandScore = 0.55;
+    bandScore = 0.52;
   }
 
-  // Bark envelope: snappy attack + 60..650 ms duration (penalizes 2s monotone drones)
-  const attackScore = clamp(attackSharpness * 1.2, 0.2, 1);
-  let envScore = 0.7;
-  if (durationMs >= 55 && durationMs <= 550) {
+  // Sharp canine bark onset combines RMS spike + spectral flux burst
+  const burstPunch = clamp(attackSharpness * 0.65 + spectralFlux * 0.75, 0.1, 1);
+
+  let envScore = 0.65;
+  if (durationMs >= 55 && durationMs <= 520) {
     envScore = 1.0;
-  } else if (durationMs > 550 && durationMs <= 950) {
-    envScore = 0.72;
-  } else if (durationMs > 950) {
-    envScore = clamp(1 - (durationMs - 950) / 1400, 0.25, 0.72);
+  } else if (durationMs > 520 && durationMs <= 900) {
+    envScore = 0.7;
+  } else if (durationMs > 900) {
+    envScore = clamp(1 - (durationMs - 900) / 1200, 0.18, 0.7);
   }
 
-  // Pitch dynamics: barks bend in pitch rather than holding a flat robotic sine wave
-  const glideScore = clamp(0.38 + pitchGlide * 0.9, 0.35, 1);
+  const glideScore = clamp(0.32 + pitchGlide * 0.95, 0.25, 1);
+  const zcrPenalty = zcr > 0.32 ? 0.55 : 1.0;
 
-  // Guard against ultra-high static/hiss
-  const zcrPenalty = zcr > 0.32 ? 0.6 : 1.0;
-
-  const raw =
-    (harmonicScore * 0.36 +
-      tonalContrast * 0.16 +
-      bandScore * 0.16 +
-      attackScore * 0.14 +
-      envScore * 0.10 +
-      glideScore * 0.08) *
+  let raw =
+    (harmonicScore * 0.33 +
+      tonalContrast * 0.14 +
+      bandScore * 0.14 +
+      burstPunch * 0.19 +
+      envScore * 0.11 +
+      glideScore * 0.09) *
     zcrPenalty;
+
+  // Fuse optional on-device MediaPipe YAMNet score when active
+  if (mlAdjustment) {
+    const { dogScore, speechScore } = mlAdjustment;
+    if (dogScore >= 0.14) {
+      raw = raw * 0.68 + clamp(0.65 + dogScore * 0.8, 0, 1) * 0.32;
+    } else if (speechScore > 0.45 && dogScore < 0.06) {
+      raw *= 0.62;
+    }
+  }
 
   return clamp(raw, 0, 1);
 }
@@ -222,8 +259,9 @@ export class BarkAnalyzer {
     this.source = null;
     this.analyser = null;
     this.timeBuf = null;
-    this.freqByteBuf = null;
+    this.freqDbBuf = null;
     this.freqMagBuf = null;
+    this.prevFreqMagBuf = null;
 
     this.noiseFloorRms = 0.014;
     this.isCalibrating = false;
@@ -235,11 +273,13 @@ export class BarkAnalyzer {
     this.burstCentroidSamples = [];
     this.burstRoughnessSamples = [];
     this.burstAttackMax = 0;
+    this.burstFluxMax = 0;
     this.recentBurstTimes = [];
     this.lastBurstEmittedMs = 0;
 
     this.targetBreedId = 'pomeranian';
     this.mode = MATCH_MODES.BREED_TARGET;
+    this.yamnet = new YamnetVerifier();
   }
 
   setTarget(breedId, mode = MATCH_MODES.BREED_TARGET) {
@@ -247,21 +287,34 @@ export class BarkAnalyzer {
     this.mode = mode;
   }
 
-  async enableMicrophone() {
-    if (this.stream && this.audioCtx) {
+  async getAudioInputDevices() {
+    if (!navigator?.mediaDevices?.enumerateDevices) return [];
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.filter((d) => d.kind === 'audioinput');
+  }
+
+  async enableMicrophone(deviceId = null) {
+    if (this.stream && this.audioCtx && !deviceId) {
       if (this.audioCtx.state === 'suspended') {
         await this.audioCtx.resume();
       }
       return this.stream;
     }
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: false,
-        autoGainControl: false
-      }
-    });
+    if (deviceId && this.stream) {
+      this.destroy();
+    }
+
+    const audioConstraints = {
+      echoCancellation: true,
+      noiseSuppression: false,
+      autoGainControl: false
+    };
+    if (deviceId) {
+      audioConstraints.deviceId = { exact: deviceId };
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     this.audioCtx = new AudioCtx();
@@ -269,12 +322,16 @@ export class BarkAnalyzer {
     this.source = this.audioCtx.createMediaStreamSource(stream);
     this.analyser = this.audioCtx.createAnalyser();
     this.analyser.fftSize = 2048;
-    this.analyser.smoothingTimeConstant = 0.25;
+    this.analyser.smoothingTimeConstant = 0.18;
 
     this.source.connect(this.analyser);
     this.timeBuf = new Float32Array(this.analyser.fftSize);
-    this.freqByteBuf = new Uint8Array(this.analyser.frequencyBinCount);
+    this.freqDbBuf = new Float32Array(this.analyser.frequencyBinCount);
     this.freqMagBuf = new Float32Array(this.analyser.frequencyBinCount);
+    this.prevFreqMagBuf = new Float32Array(this.analyser.frequencyBinCount);
+
+    // Kick off non-blocking background MediaPipe YAMNet load
+    this.yamnet.init(this.audioCtx, this.source).catch(() => {});
 
     await this.calibrateNoiseFloor(650);
     return stream;
@@ -307,10 +364,9 @@ export class BarkAnalyzer {
       return null;
     }
     this.analyser.getFloatTimeDomainData(this.timeBuf);
-    this.analyser.getByteFrequencyData(this.freqByteBuf);
-    for (let i = 0; i < this.freqByteBuf.length; i++) {
-      this.freqMagBuf[i] = this.freqByteBuf[i] / 255;
-    }
+    this.analyser.getFloatFrequencyData(this.freqDbBuf);
+    dbBinsToLinearMagnitudes(this.freqDbBuf, this.freqMagBuf);
+    this.yamnet.maybeClassify(this.audioCtx.sampleRate, nowMs);
 
     return this.analyzeBuffers(
       this.timeBuf,
@@ -325,6 +381,11 @@ export class BarkAnalyzer {
     const { rms, zcr } = computeTimeDomainStats(timeSamples);
     const { f0Hz, harmonicity } = estimatePitchAndHarmonicity(timeSamples, sampleRate);
     const spectral = computeSpectralStats(freqMagnitudes, sampleRate, fftSize);
+    const spectralFlux = computeSpectralFlux(freqMagnitudes, this.prevFreqMagBuf);
+    if (!this.prevFreqMagBuf || this.prevFreqMagBuf.length !== freqMagnitudes.length) {
+      this.prevFreqMagBuf = new Float32Array(freqMagnitudes.length);
+    }
+    this.prevFreqMagBuf.set(freqMagnitudes);
 
     const activeThreshold = Math.max(0.022, this.noiseFloorRms * 1.85);
     const releaseThreshold = activeThreshold * 0.65;
@@ -334,15 +395,15 @@ export class BarkAnalyzer {
     const attackSharpness = clamp(attackDelta / Math.max(0.02, activeThreshold), 0, 1);
     this.prevRms = rms * 0.7 + this.prevRms * 0.3;
 
-    // Roughness combines spectral flatness and high/mid grit
     const roughness = clamp(
       (1 - harmonicity) * 0.55 + spectral.spectralFlatness * 0.25 + zcr * 0.9,
       0,
       1
     );
 
-    // Burst state machine
     let isBarkBurst = false;
+    let completedBurstDurationMs = 0;
+
     if (!this.inBurst && rms >= activeThreshold) {
       this.inBurst = true;
       this.burstStartMs = nowMs;
@@ -351,79 +412,93 @@ export class BarkAnalyzer {
       this.burstCentroidSamples = [spectral.centroidHz];
       this.burstRoughnessSamples = [roughness];
       this.burstAttackMax = attackSharpness;
+      this.burstFluxMax = spectralFlux;
     } else if (this.inBurst) {
       this.burstPeakRms = Math.max(this.burstPeakRms, rms);
       this.burstAttackMax = Math.max(this.burstAttackMax, attackSharpness);
+      this.burstFluxMax = Math.max(this.burstFluxMax, spectralFlux);
       if (f0Hz > 50) this.burstF0Samples.push(f0Hz);
       this.burstCentroidSamples.push(spectral.centroidHz);
       this.burstRoughnessSamples.push(roughness);
 
       const elapsed = nowMs - this.burstStartMs;
-      // Trigger a burst event either when vocal drops below release OR at peak crisp window
-      if (rms < releaseThreshold || (elapsed >= 135 && nowMs - this.lastBurstEmittedMs >= 210 && attackSharpness > 0.45)) {
+      if (
+        rms < releaseThreshold ||
+        (elapsed >= 140 && nowMs - this.lastBurstEmittedMs >= 220 && attackSharpness > 0.45)
+      ) {
         if (elapsed >= 55) {
           isBarkBurst = true;
+          completedBurstDurationMs = elapsed;
           this.lastBurstEmittedMs = nowMs;
           this.recentBurstTimes.push(nowMs);
         }
         if (rms < releaseThreshold) {
           this.inBurst = false;
         } else {
-          // Reset window for rapid multi-yips
           this.burstStartMs = nowMs;
           this.burstF0Samples = f0Hz > 50 ? [f0Hz] : [];
         }
       }
     }
 
-    // Prune cadence window (last 2.5s)
     this.recentBurstTimes = this.recentBurstTimes.filter((t) => nowMs - t <= 2500);
     const cadenceHz = this.recentBurstTimes.length / 2.5;
 
-    const currentDurationMs = this.inBurst ? Math.max(80, nowMs - this.burstStartMs) : 160;
-    const f0List = this.burstF0Samples.length > 0 ? this.burstF0Samples : (f0Hz > 50 ? [f0Hz] : []);
-    let pitchGlide = 0.25;
+    const currentDurationMs = completedBurstDurationMs > 0
+      ? completedBurstDurationMs
+      : this.inBurst
+        ? Math.max(60, nowMs - this.burstStartMs)
+        : 0;
+
+    const f0List = this.burstF0Samples.length > 0 ? this.burstF0Samples : f0Hz > 50 ? [f0Hz] : [];
+    let pitchGlide = 0;
     if (f0List.length >= 2) {
       const minF = Math.min(...f0List);
       const maxF = Math.max(...f0List);
       pitchGlide = clamp((maxF - minF) / Math.max(80, minF), 0, 1);
     }
 
-    const avgF0 = f0List.length > 0
-      ? f0List.reduce((a, b) => a + b, 0) / f0List.length
-      : f0Hz;
-    const avgCentroid = this.burstCentroidSamples.length > 0
-      ? this.burstCentroidSamples.reduce((a, b) => a + b, 0) / this.burstCentroidSamples.length
-      : spectral.centroidHz;
-    const avgRoughness = this.burstRoughnessSamples.length > 0
-      ? this.burstRoughnessSamples.reduce((a, b) => a + b, 0) / this.burstRoughnessSamples.length
-      : roughness;
+    const avgF0 =
+      f0List.length > 0 ? f0List.reduce((a, b) => a + b, 0) / f0List.length : f0Hz;
+    const avgCentroid =
+      this.burstCentroidSamples.length > 0
+        ? this.burstCentroidSamples.reduce((a, b) => a + b, 0) / this.burstCentroidSamples.length
+        : spectral.centroidHz;
+    const avgRoughness =
+      this.burstRoughnessSamples.length > 0
+        ? this.burstRoughnessSamples.reduce((a, b) => a + b, 0) / this.burstRoughnessSamples.length
+        : roughness;
 
     const features = {
       f0Hz: avgF0,
       centroidHz: avgCentroid,
       durationMs: currentDurationMs,
       roughness: avgRoughness,
-      cadenceHz: Math.max(cadenceHz, 1.5),
+      cadenceHz: Math.max(cadenceHz, 1.2),
       pitchGlide
     };
 
-    const authenticity = normalizedVol > 0.04
-      ? computeCanineAuthenticity({
-          rms,
-          harmonicity,
-          centroidHz: avgCentroid,
-          spectralFlatness: spectral.spectralFlatness,
-          zcr,
-          durationMs: currentDurationMs,
-          pitchGlide,
-          attackSharpness: this.burstAttackMax
-        })
-      : 0;
+    const mlAdjustment = this.yamnet.getAdjustment();
+    const authenticity =
+      normalizedVol > 0.04
+        ? computeCanineAuthenticity({
+            rms,
+            harmonicity,
+            centroidHz: avgCentroid,
+            spectralFlatness: spectral.spectralFlatness,
+            zcr,
+            durationMs: Math.max(80, currentDurationMs),
+            pitchGlide,
+            attackSharpness: this.burstAttackMax,
+            spectralFlux: this.burstFluxMax,
+            mlAdjustment
+          })
+        : 0;
 
-    const match = this.mode === MATCH_MODES.FREESTYLE
-      ? identifyBestBreed(features)
-      : computeBreedSimilarity(features, this.targetBreedId);
+    const match =
+      this.mode === MATCH_MODES.FREESTYLE
+        ? identifyBestBreed(features)
+        : computeBreedSimilarity(features, this.targetBreedId);
 
     const bestMatch = identifyBestBreed(features);
     const hint = this.buildCoachingHint({
@@ -432,7 +507,8 @@ export class BarkAnalyzer {
       harmonicity,
       features,
       match,
-      bestMatch
+      bestMatch,
+      mlAdjustment
     });
 
     return {
@@ -440,6 +516,7 @@ export class BarkAnalyzer {
       jawOpen: clamp(normalizedVol * 1.25, 0, 1),
       f0Hz: Math.round(avgF0),
       centroidHz: Math.round(avgCentroid),
+      durationMs: Math.round(currentDurationMs),
       harmonicity,
       authenticity,
       breedSimilarity: match.similarity,
@@ -447,15 +524,28 @@ export class BarkAnalyzer {
       detectedBreedId: bestMatch.breedId,
       breakdown: match.breakdown,
       isBarkBurst,
+      mlStatus: this.yamnet.status,
+      mlDogScore: mlAdjustment ? Math.round(mlAdjustment.dogScore * 100) : null,
       hint
     };
   }
 
-  buildCoachingHint({ normalizedVol, authenticity, harmonicity, features, match, bestMatch }) {
+  buildCoachingHint({
+    normalizedVol,
+    authenticity,
+    harmonicity,
+    features,
+    match,
+    bestMatch,
+    mlAdjustment
+  }) {
     if (normalizedVol < 0.06) return 'Bark into your mic!';
     if (harmonicity < 0.22) return 'Too airy/noisy — vocalize your bark!';
+    if (mlAdjustment && mlAdjustment.speechScore > 0.45 && mlAdjustment.dogScore < 0.06) {
+      return 'Sounds like speech — bark sharper!';
+    }
     if (features.durationMs > 900) return 'Too steady — bark in sharp bursts!';
-    if (authenticity < 0.35) return 'Snap faster like a real bark!';
+    if (authenticity < 0.38) return 'Snap faster like a real bark!';
 
     if (this.mode === MATCH_MODES.FREESTYLE) {
       const b = BREEDS[bestMatch.breedId];
@@ -465,16 +555,23 @@ export class BarkAnalyzer {
 
     const target = BREEDS[this.targetBreedId];
     if (match.similarity >= 0.80) return `Spot-on ${target.name}!`;
-    if (features.f0Hz > 0 && features.f0Hz < target.acousticProfile.f0Target - target.acousticProfile.f0Tolerance * 0.7) {
+    if (
+      features.f0Hz > 0 &&
+      features.f0Hz < target.acousticProfile.f0Target - target.acousticProfile.f0Tolerance * 0.7
+    ) {
       return `Higher pitch for ${target.name}!`;
     }
-    if (features.f0Hz > target.acousticProfile.f0Target + target.acousticProfile.f0Tolerance * 0.7) {
+    if (
+      features.f0Hz >
+      target.acousticProfile.f0Target + target.acousticProfile.f0Tolerance * 0.7
+    ) {
       return `Deeper woof for ${target.name}!`;
     }
     return `Keep snapping like a ${target.name}!`;
   }
 
   destroy() {
+    this.yamnet.destroy();
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.stop();
     }

@@ -1,6 +1,7 @@
 import './styles/main.css';
 import { BREEDS, BREED_LIST } from '../shared/breeds.js';
 import { MATCH_MODES, MSG, ROOM_STATES } from '../shared/protocol.js';
+import { RoomManager } from '../server/roomManager.js';
 import { BarkAnalyzer } from './audio/barkAnalyzer.js';
 import { soundFx } from './audio/soundFx.js';
 import { GameClient } from './net/gameClient.js';
@@ -13,13 +14,18 @@ const appState = {
   youId: null,
   room: null,
   selectedBreedId: 'pomeranian',
+  selectedMicId: null,
   micEnabled: false,
   micMutedRemote: false,
   lastCountdown: null,
   lastRoomState: null,
   calloutTimer: null,
   lastLobbyTelemetryAt: 0,
-  lastFightTelemetryAt: 0
+  lastFightTelemetryAt: 0,
+  soloMode: false,
+  soloManager: null,
+  soloTickTimer: null,
+  soloAiTimer: null
 };
 
 const arenaHost = el('arena-canvas-host');
@@ -80,19 +86,46 @@ function selectBreed(breedId) {
   analyzer.setTarget(breedId, mode);
   renderBreedPicker();
 
-  if (appState.room) {
+  if (appState.soloMode && appState.soloManager) {
+    const res = appState.soloManager.updatePlayer(appState.youId, { breedId });
+    if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
+  } else if (appState.room) {
     client.updatePlayer({ breedId });
   } else {
     arena.setDogBreed(0, breedId);
   }
 }
 
-async function ensureMicEnabled() {
+async function populateMicDevices() {
+  try {
+    const devices = await analyzer.getAudioInputDevices();
+    const sel = el('select-mic-device');
+    if (!devices || devices.length <= 1) {
+      sel.classList.add('hidden');
+      return;
+    }
+    sel.innerHTML = '';
+    for (const d of devices) {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Microphone ${sel.length + 1}`;
+      if (d.deviceId === appState.selectedMicId) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.classList.remove('hidden');
+  } catch {
+    // Ignore device enumeration errors
+  }
+}
+
+async function ensureMicEnabled(deviceId = appState.selectedMicId) {
   try {
     el('lobby-mic-status').textContent = 'Calibrating room noise... stay quiet for 0.6s!';
-    const stream = await analyzer.enableMicrophone();
+    const stream = await analyzer.enableMicrophone(deviceId);
     appState.micEnabled = true;
+    appState.selectedMicId = deviceId;
     voicePeer.setLocalStream(stream);
+    await populateMicDevices();
     el('btn-enable-mic').textContent = '🎙 Mic Ready';
     el('btn-lobby-mic').textContent = '🎙 Mic Active';
     el('lobby-mic-status').textContent = 'Mic active! Bark now to preview your breed similarity.';
@@ -129,6 +162,20 @@ function popCenterKanji(label = '叫！') {
   setTimeout(() => kanji.classList.remove('pop'), 180);
 }
 
+function spawnFloatingPopup(slot, text, isCrit = false) {
+  const host = el('floating-popups');
+  const node = document.createElement('div');
+  node.className = `bark-hit-popup ${isCrit ? 'crit' : ''}`;
+  node.textContent = text;
+  const xBase = slot === 0 ? 27 : 73;
+  const xJitter = (Math.random() - 0.5) * 8;
+  const yBase = 48 + (Math.random() - 0.5) * 6;
+  node.style.left = `${xBase + xJitter}%`;
+  node.style.top = `${yBase}%`;
+  host.appendChild(node);
+  setTimeout(() => node.remove(), 960);
+}
+
 function updateComboStrip(stripId, comboCount) {
   const children = el(stripId).children;
   for (let i = 0; i < children.length; i++) {
@@ -145,6 +192,13 @@ function updateTelemetryCard(slot, { similarityPct, pitchFit, toneFit, authPct, 
   if (hint) el(`${prefix}-tel-hint`).textContent = hint;
 }
 
+function playSamplePreview() {
+  soundFx.playBreedSample(appState.selectedBreedId);
+  const you = appState.room?.players?.find((p) => p.id === appState.youId);
+  const slot = you ? you.slot : 0;
+  arena.triggerBark(slot, { jawOpen: 0.9, similarity: 0.9, isBurst: true });
+}
+
 function syncRoomUI(room) {
   appState.room = room;
   const p1 = room.players.find((p) => p.slot === 0);
@@ -157,11 +211,9 @@ function syncRoomUI(room) {
     renderBreedPicker();
   }
 
-  // Update 3D arena dogs if breeds changed
   if (p1 && arena.dogBreeds[0] !== p1.breedId) arena.setDogBreed(0, p1.breedId);
   if (p2 && arena.dogBreeds[1] !== p2.breedId) arena.setDogBreed(1, p2.breedId);
 
-  // Screen visibility
   el('entry-screen').classList.add('hidden');
   const inLobby = room.state === ROOM_STATES.LOBBY;
   const inCountdown = room.state === ROOM_STATES.COUNTDOWN;
@@ -174,7 +226,6 @@ function syncRoomUI(room) {
   el('fight-footer').classList.toggle('hidden', !inFight);
   el('result-screen').classList.toggle('hidden', !inResult);
 
-  // Lobby data
   el('lobby-room-code').textContent = room.code;
   el('select-match-mode').value = room.settings.mode;
   el('select-round-seconds').value = String(room.settings.roundSeconds);
@@ -193,7 +244,6 @@ function syncRoomUI(room) {
     el('btn-ready-toggle').textContent = you.ready ? 'Cancel Ready' : 'READY TO BARK!';
   }
 
-  // Top Battle HUD
   el('hud-p1-name').textContent = p1 ? p1.name : 'Left Dog';
   el('hud-p1-breed').textContent = p1 ? BREEDS[p1.breedId].name : '--';
   el('hud-p2-name').textContent = p2 ? p2.name : 'Right Dog';
@@ -203,6 +253,7 @@ function syncRoomUI(room) {
   el('tug-left-fill').style.width = `${bal}%`;
   el('tug-right-fill').style.width = `${100 - bal}%`;
   el('tug-needle').style.left = `${bal}%`;
+  el('tug-bar').classList.toggle('danger', inFight && (bal >= 80 || bal <= 20));
 
   const timerEl = el('round-timer');
   timerEl.textContent = inCountdown ? String(room.countdownRemaining) : String(room.remainingSeconds);
@@ -216,7 +267,6 @@ function syncRoomUI(room) {
   el('fight-mode-pill').textContent =
     room.settings.mode === MATCH_MODES.FREESTYLE ? 'Freestyle Any Dog' : 'Target Breed Match';
 
-  // State transition triggers
   if (inCountdown && appState.lastCountdown !== room.countdownRemaining) {
     appState.lastCountdown = room.countdownRemaining;
     popCenterKanji(String(room.countdownRemaining));
@@ -229,8 +279,7 @@ function syncRoomUI(room) {
     popCenterKanji('叫！');
     showCenterCallout('BARK NOW!');
     soundFx.playCountdownTick(0);
-    // Initiate WebRTC P2P voice stream from host/slot 0
-    if (you?.slot === 0 && appState.micEnabled) {
+    if (!appState.soloMode && you?.slot === 0 && appState.micEnabled) {
       voicePeer.initiateCall();
     }
   }
@@ -292,38 +341,87 @@ function renderResultScreen(room) {
   }
 }
 
-// ==================== NETWORK EVENTS ====================
-client.on('connection', ({ connected }) => {
-  const pill = el('ws-status-pill');
-  pill.textContent = connected ? 'Online Ready' : 'Reconnecting...';
-  pill.classList.toggle('online', connected);
-  pill.classList.toggle('offline', !connected);
-});
+// ==================== SOLO WARM-UP VS. AI DOG ====================
+function stopSoloTimers() {
+  clearInterval(appState.soloTickTimer);
+  clearInterval(appState.soloAiTimer);
+  appState.soloTickTimer = null;
+  appState.soloAiTimer = null;
+}
 
-client.on(MSG.ROOM_STATE, (data) => {
-  if (data.youId) appState.youId = data.youId;
-  if (data.notice) el('room-notice').textContent = data.notice;
-  if (data.room) syncRoomUI(data.room);
-});
+function startSoloPractice() {
+  stopSoloTimers();
+  appState.soloMode = true;
+  const mgr = new RoomManager();
+  appState.soloManager = mgr;
+  appState.youId = 'solo_you';
 
-client.on(MSG.MATCH_RESULT, (data) => {
-  if (data.youId) appState.youId = data.youId;
-  if (data.room) syncRoomUI(data.room);
-});
+  const name = el('input-player-name').value.trim() || 'Player 1';
+  const aiBreed = appState.selectedBreedId === 'shiba' ? 'pomeranian' : 'shiba';
+  const room = mgr.createRoom('solo_you', { name, breedId: appState.selectedBreedId });
+  mgr.joinRoom('solo_ai', room.code, { name: `AI ${BREEDS[aiBreed].name}`, breedId: aiBreed });
+  mgr.setReady('solo_ai', true);
 
-client.on(MSG.OPPONENT_BARK, (bark) => {
+  syncRoomUI(mgr.serializeRoom(room));
+  el('room-notice').textContent = 'Solo Warm-Up mode: Click "READY TO BARK!" to spar against the AI dog.';
+
+  appState.soloTickTimer = setInterval(() => {
+    if (!appState.soloMode || !appState.soloManager) return;
+    const { stateUpdates } = appState.soloManager.tick(Date.now());
+    for (const r of stateUpdates) {
+      syncRoomUI(appState.soloManager.serializeRoom(r));
+    }
+  }, 150);
+
+  appState.soloAiTimer = setInterval(() => {
+    if (!appState.soloMode || !appState.soloManager) return;
+    const activeRoom = appState.soloManager.getRoomByPlayer('solo_you');
+    if (!activeRoom || activeRoom.state !== ROOM_STATES.FIGHTING) return;
+
+    const sim = 0.64 + Math.random() * 0.23;
+    const auth = 0.72 + Math.random() * 0.2;
+    const aiPlayer = activeRoom.players.find((p) => p.id === 'solo_ai');
+    const bId = aiPlayer?.breedId || 'shiba';
+
+    const res = appState.soloManager.processBarkTelemetry(
+      'solo_ai',
+      {
+        volume: 0.72,
+        jawOpen: 0.85,
+        authenticity: auth,
+        breedSimilarity: sim,
+        matchedBreedId: bId,
+        f0Hz: BREEDS[bId].acousticProfile.f0Target,
+        durationMs: BREEDS[bId].acousticProfile.durationTarget,
+        isBarkBurst: true,
+        hint: `AI ${BREEDS[bId].name} bark!`
+      },
+      Date.now()
+    );
+
+    if (res) {
+      handleIncomingBark(res.broadcastBark);
+      if (!appState.micMutedRemote) soundFx.playBreedSample(bId);
+      syncRoomUI(appState.soloManager.serializeRoom(res.room));
+    }
+  }, 1450);
+}
+
+function handleIncomingBark(bark) {
   arena.triggerBark(bark.slot, {
     jawOpen: bark.jawOpen,
     similarity: bark.breedSimilarity,
     isBurst: bark.isBarkBurst
   });
 
-  if (bark.isBarkBurst && bark.authenticity >= 0.35) {
+  if (bark.isBarkBurst && bark.authenticity >= 0.36) {
     const simPct = Math.round(bark.breedSimilarity * 100);
     const breedName = BREEDS[bark.matchedBreedId]?.name || 'Dog';
     if (simPct >= 62) {
       popCenterKanji('叫！');
       showCenterCallout(`${simPct}% ${breedName.toUpperCase()}!`);
+      const pushLabel = bark.pushDelta > 0 ? ` (+${bark.pushDelta})` : '';
+      spawnFloatingPopup(bark.slot, `${simPct}% ${breedName.toUpperCase()}${pushLabel}`, simPct >= 82);
     }
   }
 
@@ -334,6 +432,32 @@ client.on(MSG.OPPONENT_BARK, (bark) => {
     authPct: Math.round(bark.authenticity * 100),
     hint: bark.hint
   });
+}
+
+// ==================== NETWORK EVENTS ====================
+client.on('connection', ({ connected }) => {
+  const pill = el('ws-status-pill');
+  pill.textContent = connected ? 'Online Ready' : 'Reconnecting...';
+  pill.classList.toggle('online', connected);
+  pill.classList.toggle('offline', !connected);
+});
+
+client.on(MSG.ROOM_STATE, (data) => {
+  if (appState.soloMode) return;
+  if (data.youId) appState.youId = data.youId;
+  if (data.notice) el('room-notice').textContent = data.notice;
+  if (data.room) syncRoomUI(data.room);
+});
+
+client.on(MSG.MATCH_RESULT, (data) => {
+  if (appState.soloMode) return;
+  if (data.youId) appState.youId = data.youId;
+  if (data.room) syncRoomUI(data.room);
+});
+
+client.on(MSG.OPPONENT_BARK, (bark) => {
+  if (appState.soloMode) return;
+  handleIncomingBark(bark);
 });
 
 client.on(MSG.RTC_SIGNAL, (data) => {
@@ -359,7 +483,6 @@ function audioLoop() {
   const you = appState.room?.players?.find((p) => p.id === appState.youId);
   const yourSlot = you ? you.slot : 0;
 
-  // Always animate local dog in lobby/arena for instant playful feedback!
   if (!appState.room || appState.room.state === ROOM_STATES.LOBBY || appState.room.state === ROOM_STATES.FIGHTING) {
     arena.triggerBark(yourSlot, {
       jawOpen: sample.jawOpen,
@@ -368,27 +491,29 @@ function audioLoop() {
     });
   }
 
-  // Update Lobby Mic Check meter
   if (!appState.room || appState.room.state === ROOM_STATES.LOBBY) {
     if (now - appState.lastLobbyTelemetryAt > 55) {
       appState.lastLobbyTelemetryAt = now;
       el('lobby-mic-fill').style.width = `${Math.round(sample.volume * 100)}%`;
       el('lobby-sim-badge').textContent = sample.volume > 0.08 ? `${simPct}%` : '--%';
+      const mlNote = sample.mlStatus === 'ready' && sample.mlDogScore !== null
+        ? ` · ML Dog: ${sample.mlDogScore}%`
+        : '';
       el('lobby-mic-status').textContent =
         sample.volume > 0.08
-          ? `${sample.hint} (Pitch: ${sample.f0Hz || '--'} Hz · Bark Auth: ${authPct}%)`
+          ? `${sample.hint} (Pitch: ${sample.f0Hz || '--'} Hz · Auth: ${authPct}%${mlNote})`
           : 'Mic active! Bark now to preview your breed similarity.';
     }
   }
 
-  // Stream combat telemetry during active round
   if (appState.room?.state === ROOM_STATES.FIGHTING) {
-    if (sample.isBarkBurst && sample.authenticity >= 0.30) {
+    if (sample.isBarkBurst && sample.authenticity >= 0.36) {
       soundFx.playBarkImpact(sample.breedSimilarity);
       const bName = BREEDS[sample.matchedBreedId]?.name || 'Dog';
       if (simPct >= 60) {
         popCenterKanji('叫！');
         showCenterCallout(`${simPct}% ${bName.toUpperCase()}!`);
+        spawnFloatingPopup(yourSlot, `${simPct}% ${bName.toUpperCase()}!`, simPct >= 82);
       }
     }
 
@@ -402,25 +527,41 @@ function audioLoop() {
         hint: sample.hint
       });
 
-      client.sendBarkTelemetry({
+      const payload = {
         volume: sample.volume,
         jawOpen: sample.jawOpen,
         authenticity: sample.authenticity,
         breedSimilarity: sample.breedSimilarity,
         matchedBreedId: sample.matchedBreedId,
         f0Hz: sample.f0Hz,
+        durationMs: sample.durationMs,
         isBarkBurst: sample.isBarkBurst,
         hint: sample.hint
-      });
+      };
+
+      if (appState.soloMode && appState.soloManager) {
+        const res = appState.soloManager.processBarkTelemetry(appState.youId, payload, Date.now());
+        if (res) syncRoomUI(appState.soloManager.serializeRoom(res.room));
+      } else {
+        client.sendBarkTelemetry(payload);
+      }
     }
   }
 }
 
 // ==================== UI EVENT WIRING ====================
-el('btn-enable-mic').addEventListener('click', ensureMicEnabled);
-el('btn-lobby-mic').addEventListener('click', ensureMicEnabled);
+el('btn-enable-mic').addEventListener('click', () => ensureMicEnabled());
+el('btn-lobby-mic').addEventListener('click', () => ensureMicEnabled());
+el('select-mic-device').addEventListener('change', (e) => {
+  ensureMicEnabled(e.target.value);
+});
+
+el('btn-sample-bark').addEventListener('click', playSamplePreview);
+el('btn-lobby-sample-bark').addEventListener('click', playSamplePreview);
 
 el('btn-create-room').addEventListener('click', async () => {
+  appState.soloMode = false;
+  stopSoloTimers();
   if (!appState.micEnabled) {
     const ok = await ensureMicEnabled();
     if (!ok) return;
@@ -430,6 +571,8 @@ el('btn-create-room').addEventListener('click', async () => {
 });
 
 el('btn-join-room').addEventListener('click', async () => {
+  appState.soloMode = false;
+  stopSoloTimers();
   const code = el('input-room-code').value.trim().toUpperCase();
   if (!code) {
     showError('Enter a room code to join.');
@@ -443,6 +586,14 @@ el('btn-join-room').addEventListener('click', async () => {
   client.joinRoom({ code, name, breedId: appState.selectedBreedId });
 });
 
+el('btn-solo-practice').addEventListener('click', async () => {
+  if (!appState.micEnabled) {
+    const ok = await ensureMicEnabled();
+    if (!ok) return;
+  }
+  startSoloPractice();
+});
+
 el('btn-copy-invite').addEventListener('click', () => {
   if (!appState.room) return;
   const url = `${window.location.origin}?room=${appState.room.code}`;
@@ -454,11 +605,21 @@ el('btn-copy-invite').addEventListener('click', () => {
 });
 
 el('select-match-mode').addEventListener('change', (e) => {
-  client.setSettings({ mode: e.target.value });
+  if (appState.soloMode && appState.soloManager) {
+    const res = appState.soloManager.setSettings(appState.youId, { mode: e.target.value });
+    if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
+  } else {
+    client.setSettings({ mode: e.target.value });
+  }
 });
 
 el('select-round-seconds').addEventListener('change', (e) => {
-  client.setSettings({ roundSeconds: Number(e.target.value) });
+  if (appState.soloMode && appState.soloManager) {
+    const res = appState.soloManager.setSettings(appState.youId, { roundSeconds: Number(e.target.value) });
+    if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
+  } else {
+    client.setSettings({ roundSeconds: Number(e.target.value) });
+  }
 });
 
 el('btn-ready-toggle').addEventListener('click', async () => {
@@ -467,7 +628,12 @@ el('btn-ready-toggle').addEventListener('click', async () => {
     if (!ok) return;
   }
   const you = appState.room?.players?.find((p) => p.id === appState.youId);
-  client.setReady(!(you?.ready));
+  if (appState.soloMode && appState.soloManager) {
+    const res = appState.soloManager.setReady(appState.youId, !(you?.ready), Date.now());
+    if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
+  } else {
+    client.setReady(!(you?.ready));
+  }
 });
 
 el('btn-toggle-voice').addEventListener('click', () => {
@@ -479,15 +645,24 @@ el('btn-toggle-voice').addEventListener('click', () => {
 });
 
 el('btn-rematch').addEventListener('click', () => {
-  client.rematch();
+  if (appState.soloMode && appState.soloManager) {
+    const res = appState.soloManager.rematch(appState.youId);
+    if (res.room) {
+      appState.soloManager.setReady('solo_ai', true);
+      syncRoomUI(appState.soloManager.serializeRoom(res.room));
+    }
+  } else {
+    client.rematch();
+  }
 });
 
 el('btn-leave-room').addEventListener('click', () => {
+  stopSoloTimers();
+  appState.soloMode = false;
   voicePeer.resetPeer();
   window.location.href = window.location.pathname;
 });
 
-// Pre-fill room code from ?room=XXXXX invite URL
 const params = new URLSearchParams(window.location.search);
 const urlRoom = params.get('room');
 if (urlRoom) {

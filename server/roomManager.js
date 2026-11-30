@@ -24,6 +24,8 @@ function createEmptyPlayerStats() {
     combo: 0,
     lastStrongBarkAt: 0,
     lastBurstAt: 0,
+    recentBurstTimestamps: [],
+    lastSustainAt: 0,
     lastAuthenticity: 0,
     lastSimilarity: 0,
     lastMatchedBreedId: null,
@@ -146,7 +148,6 @@ export class RoomManager {
       room.hostId = room.players[0].id;
     }
 
-    // Reset back to lobby if opponent left mid-match
     if (room.state !== ROOM_STATES.LOBBY) {
       room.state = ROOM_STATES.LOBBY;
       room.balance = 50;
@@ -260,6 +261,7 @@ export class RoomManager {
     const authenticity = clamp(Number(telemetry.authenticity) || 0, 0, 1);
     const breedSimilarity = clamp(Number(telemetry.breedSimilarity) || 0, 0, 1);
     const f0Hz = clamp(Number(telemetry.f0Hz) || 0, 0, 2000);
+    const durationMs = clamp(Number(telemetry.durationMs) || 0, 0, 5000);
     const matchedBreedId = BREEDS[telemetry.matchedBreedId]
       ? telemetry.matchedBreedId
       : player.breedId;
@@ -267,6 +269,7 @@ export class RoomManager {
     const hint = typeof telemetry.hint === 'string' ? telemetry.hint.slice(0, 64) : '';
 
     let matchEnded = false;
+    let pushDelta = 0;
 
     if (room.state === ROOM_STATES.FIGHTING) {
       const stats = player.stats;
@@ -275,27 +278,36 @@ export class RoomManager {
       stats.lastMatchedBreedId = matchedBreedId;
       stats.lastHint = hint;
 
-      // Only authentic canine-like vocalizations earn tug-of-war power
-      if (volume >= 0.08 && authenticity >= 0.22) {
-        const quality = authenticity * 0.42 + breedSimilarity * 0.58;
-        const volumeFactor = 0.55 + 0.45 * Math.sqrt(volume);
-        const scoreSample = quality * 100;
+      // Require minimum bark authenticity >= 0.36 so non-dog speech/noise doesn't score
+      if (volume >= 0.08 && authenticity >= 0.36) {
+        const quality = authenticity * 0.45 + breedSimilarity * 0.55;
+        // Quality-squared curve: accurate dog barks (~0.85+) dramatically beat mediocre noise (~0.45)
+        const qualitySq = quality * quality;
+        // Mic-gain normalization: loud mics cannot overpower cleaner imitations
+        const volumeFactor = 0.85 + 0.15 * Math.sqrt(volume);
 
-        stats.similaritySum += breedSimilarity;
-        stats.similaritySamples += 1;
-
-        if (breedSimilarity > stats.bestBarkSimilarity) {
-          stats.bestBarkSimilarity = breedSimilarity;
-          stats.bestMatchedBreedId = matchedBreedId;
-        }
-
-        // Rate-limit bursts slightly so mic glitches can't machine-gun 100x/sec
-        const burstCooldownOk = nowMs - stats.lastBurstAt >= 150;
+        const burstCooldownOk = nowMs - stats.lastBurstAt >= 200;
         if (isBarkBurst && burstCooldownOk) {
           stats.lastBurstAt = nowMs;
           stats.barkCount += 1;
+          stats.similaritySum += breedSimilarity;
+          stats.similaritySamples += 1;
 
-          if (quality >= 0.52) {
+          if (breedSimilarity > stats.bestBarkSimilarity) {
+            stats.bestBarkSimilarity = breedSimilarity;
+            stats.bestMatchedBreedId = matchedBreedId;
+          }
+
+          stats.recentBurstTimestamps = stats.recentBurstTimestamps.filter(
+            (t) => nowMs - t <= 1200
+          );
+          stats.recentBurstTimestamps.push(nowMs);
+
+          // Anti-spam fatigue if firing rapid low-quality bursts
+          const isSpamming = stats.recentBurstTimestamps.length > 4 && quality < 0.72;
+          const spamPenalty = isSpamming ? 0.35 : 1.0;
+
+          if (quality >= 0.62) {
             if (nowMs - stats.lastStrongBarkAt <= 2200) {
               stats.combo = Math.min(5, stats.combo + 1);
             } else {
@@ -306,21 +318,27 @@ export class RoomManager {
             stats.combo = 0;
           }
 
-          const comboMult = 1 + stats.combo * 0.1;
-          const pushDelta = (1.6 + quality * 5.2) * volumeFactor * comboMult;
+          const comboMult = 1 + stats.combo * 0.09;
+          pushDelta = qualitySq * 9.5 * volumeFactor * comboMult * spamPenalty;
           stats.totalPower += pushDelta;
 
           const dir = player.slot === 0 ? 1 : -1;
           room.balance = clamp(room.balance + dir * pushDelta, 0, 100);
-        } else {
-          // Gentle sustained vocalization push (smaller than a crisp bark burst)
-          const sustainPush = quality * volumeFactor * 0.38;
-          stats.totalPower += sustainPush;
+        } else if (
+          !isBarkBurst &&
+          durationMs >= 240 &&
+          (matchedBreedId === 'husky' || matchedBreedId === 'beagle') &&
+          authenticity >= 0.52 &&
+          nowMs - stats.lastSustainAt >= 240
+        ) {
+          // Sustained howl credit exclusively for sustained-howl breeds
+          stats.lastSustainAt = nowMs;
+          pushDelta = qualitySq * 1.4 * volumeFactor;
+          stats.totalPower += pushDelta;
           const dir = player.slot === 0 ? 1 : -1;
-          room.balance = clamp(room.balance + dir * sustainPush, 0, 100);
+          room.balance = clamp(room.balance + dir * pushDelta, 0, 100);
         }
 
-        // Check early KO
         if (room.balance >= KO_BALANCE_THRESHOLD) {
           this.finishMatch(room, 0, 'KO');
           matchEnded = true;
@@ -335,6 +353,7 @@ export class RoomManager {
       room,
       slot: player.slot,
       matchEnded,
+      pushDelta: Math.round(pushDelta * 10) / 10,
       broadcastBark: {
         slot: player.slot,
         volume,
@@ -344,6 +363,7 @@ export class RoomManager {
         matchedBreedId,
         f0Hz,
         isBarkBurst,
+        pushDelta: Math.round(pushDelta * 10) / 10,
         hint
       }
     };
@@ -399,25 +419,27 @@ export class RoomManager {
     let winnerSlot = null;
     let reason = 'TIME';
 
-    if (room.balance > 50.5) {
+    if (room.balance > 51.0) {
       winnerSlot = 0;
-    } else if (room.balance < 49.5) {
+    } else if (room.balance < 49.0) {
       winnerSlot = 1;
     } else if (p1 && p2) {
-      const p1Avg = p1.stats.similaritySamples > 0
-        ? p1.stats.similaritySum / p1.stats.similaritySamples
-        : 0;
-      const p2Avg = p2.stats.similaritySamples > 0
-        ? p2.stats.similaritySum / p2.stats.similaritySamples
-        : 0;
-      if (Math.abs(p1Avg - p2Avg) > 0.01) {
+      const p1Avg =
+        p1.stats.similaritySamples > 0
+          ? p1.stats.similaritySum / p1.stats.similaritySamples
+          : 0;
+      const p2Avg =
+        p2.stats.similaritySamples > 0
+          ? p2.stats.similaritySum / p2.stats.similaritySamples
+          : 0;
+      if (Math.abs(p1Avg - p2Avg) > 0.015) {
         winnerSlot = p1Avg > p2Avg ? 0 : 1;
         reason = 'SIMILARITY_TIEBREAK';
-      } else if (Math.abs(p1.stats.totalPower - p2.stats.totalPower) > 0.5) {
-        winnerSlot = p1.stats.totalPower > p2.stats.totalPower ? 0 : 1;
-        reason = 'POWER_TIEBREAK';
+      } else if (Math.abs(p1.stats.bestBarkSimilarity - p2.stats.bestBarkSimilarity) > 0.02) {
+        winnerSlot = p1.stats.bestBarkSimilarity > p2.stats.bestBarkSimilarity ? 0 : 1;
+        reason = 'BEST_BARK_TIEBREAK';
       } else {
-        winnerSlot = -1; // Draw
+        winnerSlot = -1;
         reason = 'DRAW';
       }
     }
@@ -446,9 +468,10 @@ export class RoomManager {
       winnerSlot: room.winnerSlot,
       winReason: room.winReason,
       players: room.players.map((p) => {
-        const avgSimilarity = p.stats.similaritySamples > 0
-          ? p.stats.similaritySum / p.stats.similaritySamples
-          : 0;
+        const avgSimilarity =
+          p.stats.similaritySamples > 0
+            ? p.stats.similaritySum / p.stats.similaritySamples
+            : 0;
         return {
           id: p.id,
           slot: p.slot,
