@@ -156,5 +156,8 @@ describe('BarkAnalyzer & Dog Breed Similarity', () => {
 
     expect(release.isBarkBurst).toBe(true);
     expect(release.breedSimilarity).toBeGreaterThan(0.7);
+    expect(analyzer.computePitchDirection(150, 'pomeranian')).toBe('low');
+    expect(analyzer.computePitchDirection(540, 'pomeranian')).toBe('ok');
+    expect(analyzer.computePitchDirection(920, 'pomeranian')).toBe('high');
   });
 });

@@ -501,6 +501,7 @@ export class BarkAnalyzer {
         : computeBreedSimilarity(features, this.targetBreedId);
 
     const bestMatch = identifyBestBreed(features);
+    const pitchDirection = this.computePitchDirection(features.f0Hz, match.breedId);
     const hint = this.buildCoachingHint({
       normalizedVol,
       authenticity,
@@ -522,12 +523,23 @@ export class BarkAnalyzer {
       breedSimilarity: match.similarity,
       matchedBreedId: match.breedId,
       detectedBreedId: bestMatch.breedId,
+      pitchDirection,
       breakdown: match.breakdown,
       isBarkBurst,
       mlStatus: this.yamnet.status,
       mlDogScore: mlAdjustment ? Math.round(mlAdjustment.dogScore * 100) : null,
       hint
     };
+  }
+
+  computePitchDirection(f0Hz, breedId) {
+    if (!f0Hz || f0Hz < 50) return 'ok';
+    const target = BREEDS[breedId] || BREEDS[this.targetBreedId];
+    if (!target) return 'ok';
+    const { f0Target, f0Tolerance } = target.acousticProfile;
+    if (f0Hz < f0Target - f0Tolerance * 0.55) return 'low';
+    if (f0Hz > f0Target + f0Tolerance * 0.55) return 'high';
+    return 'ok';
   }
 
   buildCoachingHint({

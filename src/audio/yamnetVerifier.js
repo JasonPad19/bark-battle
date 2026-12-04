@@ -19,9 +19,22 @@ const NON_BARK_PENALTY_LABELS = new Set([
   'Laughter'
 ]);
 
+const WORKLET_CODE = `
+class YamnetPcmCaptureProcessor extends AudioWorkletProcessor {
+  process(inputs) {
+    const input = inputs[0];
+    if (input && input[0] && input[0].length > 0) {
+      this.port.postMessage(new Float32Array(input[0]));
+    }
+    return true;
+  }
+}
+registerProcessor('yamnet-pcm-capture', YamnetPcmCaptureProcessor);
+`;
+
 /**
  * Optional non-blocking on-device MediaPipe YAMNet verifier.
- * Loads asynchronously in browser environments; silently stays inactive in Node/offline tests.
+ * Uses AudioWorkletNode (no ScriptProcessorNode deprecation warning) and falls back cleanly.
  */
 export class YamnetVerifier {
   constructor() {
@@ -33,7 +46,59 @@ export class YamnetVerifier {
     this.lastClassifiedAt = 0;
     this.ringBuffer = null;
     this.ringWritePos = 0;
-    this.scriptNode = null;
+    this.captureNode = null;
+    this.silentGain = null;
+    this.workletBlobUrl = null;
+  }
+
+  pushSamples(chunk) {
+    if (!this.ringBuffer || !chunk) return;
+    const len = this.ringBuffer.length;
+    for (let i = 0; i < chunk.length; i++) {
+      this.ringBuffer[this.ringWritePos] = chunk[i];
+      this.ringWritePos = (this.ringWritePos + 1) % len;
+    }
+  }
+
+  async attachAudioCapture(audioCtx, sourceNode) {
+    const bufLen = Math.floor(audioCtx.sampleRate * 1.0);
+    this.ringBuffer = new Float32Array(bufLen);
+    this.ringWritePos = 0;
+
+    const silentGain = audioCtx.createGain();
+    silentGain.gain.value = 0;
+    this.silentGain = silentGain;
+
+    if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
+      this.workletBlobUrl = URL.createObjectURL(blob);
+      await audioCtx.audioWorklet.addModule(this.workletBlobUrl);
+      const workletNode = new AudioWorkletNode(audioCtx, 'yamnet-pcm-capture', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        channelCount: 1
+      });
+      workletNode.port.onmessage = (evt) => {
+        if (evt.data) this.pushSamples(evt.data);
+      };
+      sourceNode.connect(workletNode);
+      workletNode.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+      this.captureNode = workletNode;
+      return;
+    }
+
+    // Legacy fallback only when AudioWorklet is unsupported
+    if (typeof audioCtx.createScriptProcessor === 'function') {
+      const processor = audioCtx.createScriptProcessor(2048, 1, 1);
+      processor.onaudioprocess = (evt) => {
+        this.pushSamples(evt.inputBuffer.getChannelData(0));
+      };
+      sourceNode.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+      this.captureNode = processor;
+    }
   }
 
   async init(audioCtx, sourceNode) {
@@ -57,28 +122,7 @@ export class YamnetVerifier {
         scoreThreshold: 0.03
       });
 
-      const bufLen = Math.floor(audioCtx.sampleRate * 1.0);
-      this.ringBuffer = new Float32Array(bufLen);
-      this.ringWritePos = 0;
-
-      // Capture mono PCM chunks cleanly into rolling 1-second ring buffer
-      const processor = audioCtx.createScriptProcessor(2048, 1, 1);
-      const silentGain = audioCtx.createGain();
-      silentGain.gain.value = 0;
-
-      processor.onaudioprocess = (evt) => {
-        const input = evt.inputBuffer.getChannelData(0);
-        const len = this.ringBuffer.length;
-        for (let i = 0; i < input.length; i++) {
-          this.ringBuffer[this.ringWritePos] = input[i];
-          this.ringWritePos = (this.ringWritePos + 1) % len;
-        }
-      };
-
-      sourceNode.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(audioCtx.destination);
-      this.scriptNode = processor;
+      await this.attachAudioCapture(audioCtx, sourceNode);
       this.status = 'ready';
     } catch {
       this.status = 'unavailable';
@@ -92,7 +136,6 @@ export class YamnetVerifier {
     this.lastClassifiedAt = nowMs;
 
     try {
-      // Unroll ring buffer into chronological order
       const len = this.ringBuffer.length;
       const ordered = new Float32Array(len);
       const tailLen = len - this.ringWritePos;
@@ -134,9 +177,26 @@ export class YamnetVerifier {
   }
 
   destroy() {
-    if (this.scriptNode) {
-      this.scriptNode.disconnect();
-      this.scriptNode = null;
+    if (this.captureNode) {
+      try {
+        if (this.captureNode.port) this.captureNode.port.onmessage = null;
+        this.captureNode.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      this.captureNode = null;
+    }
+    if (this.silentGain) {
+      try {
+        this.silentGain.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.silentGain = null;
+    }
+    if (this.workletBlobUrl) {
+      URL.revokeObjectURL(this.workletBlobUrl);
+      this.workletBlobUrl = null;
     }
     this.classifier?.close?.();
     this.classifier = null;

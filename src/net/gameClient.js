@@ -1,5 +1,22 @@
 import { MSG } from '../../shared/protocol.js';
 
+function getOrCreateSessionToken() {
+  const key = 'bark_battle_session_token';
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      let existing = sessionStorage.getItem(key);
+      if (!existing) {
+        existing = `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+        sessionStorage.setItem(key, existing);
+      }
+      return existing;
+    }
+  } catch {
+    // Fallback
+  }
+  return `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
 export class GameClient {
   constructor() {
     this.ws = null;
@@ -8,6 +25,9 @@ export class GameClient {
     this.pingTimer = null;
     this.reconnectTimer = null;
     this.manualClose = false;
+    this.sessionToken = getOrCreateSessionToken();
+    this.activeRoomCode = null;
+    this.hasOpenedOnce = false;
   }
 
   on(event, fn) {
@@ -34,8 +54,18 @@ export class GameClient {
     this.ws = ws;
 
     ws.addEventListener('open', () => {
+      const wasReconnect = this.hasOpenedOnce;
+      this.hasOpenedOnce = true;
       this.connected = true;
-      this.emit('connection', { connected: true });
+      this.emit('connection', { connected: true, wasReconnect });
+
+      if (wasReconnect && this.activeRoomCode) {
+        this.send(MSG.REJOIN_ROOM, {
+          code: this.activeRoomCode,
+          sessionToken: this.sessionToken
+        });
+      }
+
       clearInterval(this.pingTimer);
       this.pingTimer = setInterval(() => {
         this.send(MSG.PING, { ts: Date.now() });
@@ -49,6 +79,11 @@ export class GameClient {
       } catch {
         return;
       }
+      if (data.type === MSG.ROOM_STATE) {
+        this.activeRoomCode = data.room?.code || null;
+      } else if (data.type === MSG.ERROR && (data.rejoinFailed || data.roomClosed)) {
+        this.activeRoomCode = null;
+      }
       this.emit(data.type, data);
     });
 
@@ -58,7 +93,7 @@ export class GameClient {
       this.emit('connection', { connected: false });
       if (!this.manualClose) {
         clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = setTimeout(() => this.connect(), 1800);
+        this.reconnectTimer = setTimeout(() => this.connect(), 1600);
       }
     });
 
@@ -75,20 +110,37 @@ export class GameClient {
     return false;
   }
 
-  createRoom({ name, breedId }) {
-    return this.send(MSG.CREATE_ROOM, { name, breedId });
+  createRoom({ name, breedId, accessoryId = 'none' }) {
+    return this.send(MSG.CREATE_ROOM, {
+      name,
+      breedId,
+      accessoryId,
+      sessionToken: this.sessionToken
+    });
   }
 
-  joinRoom({ code, name, breedId }) {
-    return this.send(MSG.JOIN_ROOM, { code, name, breedId });
+  joinRoom({ code, name, breedId, accessoryId = 'none', allowSpectator = true }) {
+    return this.send(MSG.JOIN_ROOM, {
+      code,
+      name,
+      breedId,
+      accessoryId,
+      allowSpectator,
+      sessionToken: this.sessionToken
+    });
   }
 
-  updatePlayer({ name, breedId }) {
-    return this.send(MSG.UPDATE_PLAYER, { name, breedId });
+  leaveRoom() {
+    this.activeRoomCode = null;
+    return this.send(MSG.LEAVE_ROOM, {});
   }
 
-  setSettings({ mode, roundSeconds }) {
-    return this.send(MSG.SET_SETTINGS, { mode, roundSeconds });
+  updatePlayer({ name, breedId, accessoryId }) {
+    return this.send(MSG.UPDATE_PLAYER, { name, breedId, accessoryId });
+  }
+
+  setSettings({ mode, roundSeconds, allowTapBark }) {
+    return this.send(MSG.SET_SETTINGS, { mode, roundSeconds, allowTapBark });
   }
 
   setReady(ready) {
@@ -97,6 +149,14 @@ export class GameClient {
 
   rematch() {
     return this.send(MSG.REMATCH, {});
+  }
+
+  sendEmote(emoteId) {
+    return this.send(MSG.SEND_EMOTE, { emoteId });
+  }
+
+  sendCheer(emoji) {
+    return this.send(MSG.SPECTATOR_CHEER, { emoji });
   }
 
   sendBarkTelemetry(telemetry) {

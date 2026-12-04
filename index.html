@@ -17,13 +17,62 @@
   </head>
   <body>
     <div id="app">
+      <!-- Screen-reader live status announcements -->
+      <div id="sr-announcer" class="sr-only" aria-live="polite"></div>
+
       <!-- Fullscreen Three.js 3D Arena -->
       <div id="arena-canvas-host" aria-label="3D Bark Battle Arena"></div>
 
-      <!-- Subtle sepia vignette matching reference aesthetic -->
-      <div class="arena-vignette"></div>
+      <!-- Subtle sepia vignette & Fever glow overlay -->
+      <div id="arena-vignette" class="arena-vignette"></div>
 
-      <!-- Top Battle HUD (always shown during Countdown / Fighting / Result) -->
+      <!-- Persistent Top-Right Utility Controls -->
+      <nav class="top-utility-bar" aria-label="Game controls and settings">
+        <button id="btn-open-profile" class="utility-pill" type="button" title="Alpha Profile &amp; Milestones">
+          🏆 <span id="util-wins-label">0W</span>
+        </button>
+        <button id="btn-open-audio" class="utility-pill" type="button" aria-expanded="false" aria-controls="audio-popover">
+          🔊 Audio
+        </button>
+        <button id="btn-reduced-motion" class="utility-pill" type="button" aria-pressed="false" title="Toggle Reduced Motion">
+          ♿ Motion
+        </button>
+      </nav>
+
+      <!-- Audio Mixer Popover -->
+      <div id="audio-popover" class="audio-popover hidden" role="dialog" aria-label="Audio Settings">
+        <div class="popover-title">Audio Mixer</div>
+        <label class="mixer-row">
+          <span>Master Volume</span>
+          <input id="range-master-vol" type="range" min="0" max="100" value="75" />
+        </label>
+        <label class="mixer-check">
+          <input id="chk-bgm-enabled" type="checkbox" checked />
+          <span>Plaza Background Music</span>
+        </label>
+        <label class="mixer-check">
+          <input id="chk-sfx-enabled" type="checkbox" checked />
+          <span>Bark &amp; UI Sound FX</span>
+        </label>
+        <label class="mixer-check">
+          <input id="chk-voice-enabled" type="checkbox" checked />
+          <span>Opponent Live Voice</span>
+        </label>
+      </div>
+
+      <!-- Profile & Milestones Modal -->
+      <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+        <div class="parchment-panel profile-modal-card">
+          <div class="modal-header">
+            <h2 id="profile-modal-title" class="modal-title">🏆 Alpha Profile &amp; Milestones</h2>
+            <button id="btn-close-profile" class="comic-btn small secondary" type="button">Close</button>
+          </div>
+          <div id="profile-summary-grid" class="profile-summary-grid"></div>
+          <div id="profile-achievements-list" class="achievements-grid"></div>
+        </div>
+      </div>
+
+      <!-- Top Battle HUD (shown during Countdown / Fighting / Result) -->
       <header id="battle-hud" class="battle-hud hidden">
         <div class="hud-top-row">
           <div class="hud-player-label left">
@@ -49,10 +98,19 @@
 
         <div class="hud-sub-row">
           <div id="p1-combo-strip" class="combo-strip left" aria-label="Left player combo"></div>
-          <div id="round-timer" class="round-timer">30</div>
+          <div class="timer-stack">
+            <div id="round-timer" class="round-timer">30</div>
+            <div id="fever-pill" class="fever-pill hidden">🔥 FEVER x1.5!</div>
+          </div>
           <div id="p2-combo-strip" class="combo-strip right" aria-label="Right player combo"></div>
         </div>
       </header>
+
+      <!-- Crowd Spectator Cheer Rail -->
+      <div id="cheer-rail" class="cheer-rail" aria-hidden="true"></div>
+
+      <!-- 3D-Anchored Dog Emote Speech Bubbles -->
+      <div id="emote-bubbles" class="emote-bubbles" aria-hidden="true"></div>
 
       <!-- Floating Per-Bark Score Popups -->
       <div id="floating-popups" class="floating-popups" aria-hidden="true"></div>
@@ -68,6 +126,7 @@
         <div id="p1-telemetry-card" class="telemetry-card left">
           <div class="tel-header">
             <span class="tel-title" id="p1-tel-title">YOU</span>
+            <span id="p1-pitch-badge" class="pitch-badge"></span>
             <span class="tel-score" id="p1-tel-score">0% FIT</span>
           </div>
           <div class="tel-bars">
@@ -79,15 +138,27 @@
         </div>
 
         <div class="fight-controls-mid">
-          <button id="btn-toggle-voice" class="comic-btn small secondary" type="button">
-            🔊 Opponent Voice: ON
+          <div id="battle-emote-bar" class="emote-bar compact" aria-label="Quick emotes"></div>
+          <button id="btn-tap-bark" class="comic-btn primary small hidden" type="button">
+            🐾 TAP TO BARK! (Space)
           </button>
-          <div id="fight-mode-pill" class="mode-pill">Breed Match</div>
+          <div id="spectator-bar" class="spectator-bar hidden">
+            <span class="spec-label">👁 SPECTATING — CHEER!</span>
+            <div id="spectator-cheer-row" class="cheer-btn-row"></div>
+            <button id="btn-leave-spectate" class="comic-btn small secondary" type="button">Leave</button>
+          </div>
+          <div class="mid-meta-row">
+            <button id="btn-toggle-voice" class="comic-btn small secondary" type="button">
+              🔊 Voice: ON
+            </button>
+            <div id="fight-mode-pill" class="mode-pill">Breed Match</div>
+          </div>
         </div>
 
         <div id="p2-telemetry-card" class="telemetry-card right">
           <div class="tel-header">
             <span class="tel-score" id="p2-tel-score">0% FIT</span>
+            <span id="p2-pitch-badge" class="pitch-badge"></span>
             <span class="tel-title" id="p2-tel-title">OPPONENT</span>
           </div>
           <div class="tel-bars">
@@ -99,22 +170,38 @@
         </div>
       </footer>
 
-      <!-- Entry Screen: Create / Join Room + Mic Calibration + Breed Picker -->
-      <main id="entry-screen" class="overlay-screen">
-        <section class="parchment-panel entry-panel">
-          <div class="title-lockup">
+      <!-- Entry Screen: Open-Center Hero on Desktop, Smooth Scrollable Sheet on Mobile -->
+      <main id="entry-screen" class="overlay-screen entry-split">
+        <section id="entry-hero-bar" class="parchment-panel entry-hero-bar">
+          <div class="title-lockup compact">
             <div class="title-kanji">叫！</div>
             <div>
               <h1 class="game-title">BARK BATTLE</h1>
-              <p class="game-subtitle">Online 3D PvP — Bark like a dog, win by acoustic breed similarity!</p>
+              <p class="game-subtitle">Online 3D PvP — Bark like your dog, dominate the plaza!</p>
             </div>
             <div id="ws-status-pill" class="ws-pill offline">Connecting...</div>
           </div>
+          <div id="onboarding-strip" class="onboarding-strip">
+            <span class="onboard-step"><strong>1.</strong> Pick Dog &amp; Hat</span>
+            <span class="onboard-step"><strong>2.</strong> Hear &amp; Test Bark</span>
+            <span class="onboard-step"><strong>3.</strong> Last 10s = 1.5x FEVER!</span>
+            <button id="btn-dismiss-onboarding" class="onboard-dismiss" type="button" aria-label="Hide guide">✕</button>
+          </div>
+        </section>
 
+        <section id="entry-dock" class="parchment-panel entry-dock">
           <div class="entry-grid">
             <div class="entry-col">
-              <label class="field-label" for="input-player-name">Fighter Name</label>
-              <input id="input-player-name" class="comic-input" type="text" maxlength="18" placeholder="AlphaBarker" value="Doggo 1" />
+              <div class="name-acc-row">
+                <div>
+                  <label class="field-label" for="input-player-name">Fighter Name</label>
+                  <input id="input-player-name" class="comic-input" type="text" maxlength="18" placeholder="AlphaBarker" value="Doggo 1" />
+                </div>
+                <div>
+                  <span class="field-label">Dog Hat / Gear</span>
+                  <div id="accessory-grid" class="acc-pill-row"></div>
+                </div>
+              </div>
 
               <label class="field-label" for="breed-grid">Choose Your Dog Kind</label>
               <div id="breed-grid" class="breed-grid"></div>
@@ -148,17 +235,17 @@
                 <button id="btn-create-room" class="comic-btn primary full" type="button">
                   Create Online Battle Room
                 </button>
-                <div class="divider-or"><span>OR JOIN WITH CODE</span></div>
+                <div class="divider-or"><span>OR JOIN / SPECTATE WITH CODE</span></div>
                 <div class="join-row">
                   <input id="input-room-code" class="comic-input code-input" type="text" maxlength="6" placeholder="ROOM CODE" />
                   <button id="btn-join-room" class="comic-btn accent" type="button">Join</button>
                 </div>
-                <button id="btn-solo-practice" class="comic-btn secondary full small" type="button" style="margin-top:10px">
+                <button id="btn-solo-practice" class="comic-btn secondary full small" type="button" style="margin-top:8px">
                   🤖 Solo Warm-Up vs. AI Dog
                 </button>
               </div>
 
-              <div id="entry-error" class="error-banner hidden"></div>
+              <div id="entry-error" class="error-banner hidden" role="alert"></div>
             </div>
           </div>
         </section>
@@ -169,9 +256,10 @@
         <div class="parchment-panel room-panel">
           <div class="room-header">
             <div class="room-code-box">
-              <span class="room-code-label">ROOM CODE</span>
+              <span class="room-code-label">ROOM</span>
               <span id="lobby-room-code" class="room-code-val">-----</span>
-              <button id="btn-copy-invite" class="comic-btn small secondary" type="button">Copy Invite Link</button>
+              <button id="btn-copy-invite" class="comic-btn small secondary" type="button">Copy Invite</button>
+              <span id="lobby-spectator-pill" class="spec-count-pill">👁 0</span>
             </div>
 
             <div class="room-settings-bar">
@@ -189,6 +277,10 @@
                   <option value="30" selected>30s</option>
                   <option value="45">45s</option>
                 </select>
+              </label>
+              <label class="inline-setting tap-setting" title="Allow keyboard Space / button tap-to-bark">
+                <input id="chk-allow-tap-bark" type="checkbox" />
+                <span>Tap-Bark</span>
               </label>
             </div>
           </div>
@@ -211,15 +303,32 @@
             </div>
           </div>
 
-          <div class="lobby-breed-switcher">
-            <span class="field-label" style="margin:0">Switch Breed:</span>
-            <div id="lobby-breed-pills" class="breed-pill-row"></div>
+          <div id="lobby-customizers" class="lobby-customizers">
+            <div class="lobby-breed-switcher">
+              <span class="field-label" style="margin:0">Breed:</span>
+              <div id="lobby-breed-pills" class="breed-pill-row"></div>
+            </div>
+            <div class="lobby-breed-switcher">
+              <span class="field-label" style="margin:0">Gear:</span>
+              <div id="lobby-accessory-pills" class="breed-pill-row"></div>
+            </div>
+          </div>
+
+          <div class="lobby-emote-strip">
+            <span class="field-label" style="margin:0">React (1–5):</span>
+            <div id="lobby-emote-bar" class="emote-bar"></div>
+          </div>
+
+          <div id="lobby-spectator-cheer-bar" class="spectator-bar hidden" style="margin-bottom:8px">
+            <span class="spec-label">👁 SPECTATOR — CHEER FOR FIGHTERS!</span>
+            <div id="lobby-cheer-row" class="cheer-btn-row"></div>
           </div>
 
           <div class="room-footer-actions">
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button id="btn-lobby-mic" class="comic-btn secondary" type="button">🎙 Mic Check</button>
-              <button id="btn-lobby-sample-bark" class="comic-btn accent" type="button">🔊 Hear Target Bark</button>
+              <button id="btn-lobby-mic" class="comic-btn small secondary" type="button">🎙 Mic Check</button>
+              <button id="btn-lobby-sample-bark" class="comic-btn small accent" type="button">🔊 Hear Target</button>
+              <button id="btn-leave-lobby" class="comic-btn small secondary" type="button">🚪 Leave</button>
             </div>
             <button id="btn-ready-toggle" class="comic-btn primary large" type="button">READY TO BARK!</button>
           </div>
@@ -234,14 +343,20 @@
           <h2 id="result-headline" class="result-headline">Player 1 Wins the Plaza!</h2>
           <p id="result-subline" class="result-subline"></p>
 
+          <div id="result-superlatives" class="superlatives-row"></div>
+          <div id="result-unlocks" class="unlocks-banner hidden"></div>
+
           <div class="result-stats-grid">
             <div id="result-card-0" class="result-player-card"></div>
             <div id="result-card-1" class="result-player-card"></div>
           </div>
 
+          <div id="result-emote-bar" class="emote-bar centered"></div>
+
           <div class="result-actions">
+            <button id="btn-copy-brag" class="comic-btn accent" type="button">📋 Copy Brag Card</button>
             <button id="btn-rematch" class="comic-btn primary large" type="button">Rematch in Same Room</button>
-            <button id="btn-leave-room" class="comic-btn secondary" type="button">Back to Title</button>
+            <button id="btn-leave-room" class="comic-btn secondary" type="button">Leave Room</button>
           </div>
         </div>
       </section>

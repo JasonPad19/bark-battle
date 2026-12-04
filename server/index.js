@@ -22,9 +22,14 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2'
 };
 
-export function createGameServer({ port = Number(process.env.PORT) || 3001, serveStatic = true } = {}) {
+export function createGameServer({
+  port = Number(process.env.PORT) || 3001,
+  serveStatic = true,
+  reconnectGraceMs = 12000
+} = {}) {
   const manager = new RoomManager();
   const sockets = new Map(); // playerId -> ws
+  const disconnectTimers = new Map(); // sessionToken -> timeout
   let nextPlayerSeq = 1;
 
   const server = http.createServer((req, res) => {
@@ -63,7 +68,29 @@ export function createGameServer({ port = Number(process.env.PORT) || 3001, serv
     const serialized = manager.serializeRoom(room);
     for (const p of room.players) {
       const ws = sockets.get(p.id);
-      send(ws, type, { room: serialized, youId: p.id, ...extra });
+      send(ws, type, { room: serialized, youId: p.id, role: 'player', ...extra });
+    }
+    for (const s of room.spectators) {
+      const ws = sockets.get(s.id);
+      send(ws, type, { room: serialized, youId: s.id, role: 'spectator', ...extra });
+    }
+  }
+
+  function broadcastRoomPeers(room, senderId, type, payload = {}) {
+    for (const p of room.players) {
+      if (p.id !== senderId) send(sockets.get(p.id), type, payload);
+    }
+    for (const s of room.spectators) {
+      if (s.id !== senderId) send(sockets.get(s.id), type, payload);
+    }
+  }
+
+  function clearDisconnectTimer(token) {
+    if (!token) return;
+    const t = disconnectTimers.get(token);
+    if (t) {
+      clearTimeout(t);
+      disconnectTimers.delete(token);
     }
   }
 
@@ -87,7 +114,9 @@ export function createGameServer({ port = Number(process.env.PORT) || 3001, serv
         case MSG.CREATE_ROOM: {
           const room = manager.createRoom(playerId, {
             name: data.name,
-            breedId: data.breedId
+            breedId: data.breedId,
+            accessoryId: data.accessoryId,
+            sessionToken: data.sessionToken
           });
           broadcastRoom(room, MSG.ROOM_STATE);
           break;
@@ -95,19 +124,63 @@ export function createGameServer({ port = Number(process.env.PORT) || 3001, serv
         case MSG.JOIN_ROOM: {
           const result = manager.joinRoom(playerId, data.code, {
             name: data.name,
-            breedId: data.breedId
+            breedId: data.breedId,
+            accessoryId: data.accessoryId,
+            sessionToken: data.sessionToken,
+            allowSpectator: data.allowSpectator !== false
           });
           if (result.error) {
-            send(ws, MSG.ERROR, { message: result.error });
+            send(ws, MSG.ERROR, { message: result.error, canSpectate: result.canSpectate });
           } else {
-            broadcastRoom(result.room, MSG.ROOM_STATE);
+            const notice =
+              result.role === 'spectator'
+                ? `${result.room.spectators[result.room.spectators.length - 1]?.name || 'A friend'} joined to spectate & cheer!`
+                : undefined;
+            broadcastRoom(result.room, MSG.ROOM_STATE, notice ? { notice } : {});
+          }
+          break;
+        }
+        case MSG.REJOIN_ROOM: {
+          clearDisconnectTimer(data.sessionToken);
+          const result = manager.rejoinRoom(playerId, data.code, data.sessionToken);
+          if (result.error) {
+            send(ws, MSG.ERROR, { message: result.error, rejoinFailed: true });
+          } else {
+            if (result.oldId) sockets.delete(result.oldId);
+            broadcastRoom(result.room, MSG.ROOM_STATE, {
+              notice: 'Player reconnected!'
+            });
+          }
+          break;
+        }
+        case MSG.LEAVE_ROOM: {
+          const currentRoom = manager.getRoomByPlayer(playerId);
+          const isLastFighter =
+            currentRoom &&
+            currentRoom.players.length === 1 &&
+            currentRoom.players[0].id === playerId;
+          if (isLastFighter && currentRoom.spectators.length > 0) {
+            for (const s of currentRoom.spectators) {
+              send(sockets.get(s.id), MSG.ERROR, {
+                message: 'Host closed the room.',
+                roomClosed: true
+              });
+            }
+          }
+          const remainingRoom = manager.leaveCurrentRoom(playerId);
+          send(ws, MSG.ROOM_STATE, { room: null, youId: playerId });
+          if (remainingRoom) {
+            broadcastRoom(remainingRoom, MSG.ROOM_STATE, {
+              notice: 'A player left the room.'
+            });
           }
           break;
         }
         case MSG.UPDATE_PLAYER: {
           const result = manager.updatePlayer(playerId, {
             name: data.name,
-            breedId: data.breedId
+            breedId: data.breedId,
+            accessoryId: data.accessoryId
           });
           if (result.error) {
             send(ws, MSG.ERROR, { message: result.error });
@@ -119,7 +192,8 @@ export function createGameServer({ port = Number(process.env.PORT) || 3001, serv
         case MSG.SET_SETTINGS: {
           const result = manager.setSettings(playerId, {
             mode: data.mode,
-            roundSeconds: data.roundSeconds
+            roundSeconds: data.roundSeconds,
+            allowTapBark: data.allowTapBark
           });
           if (result.error) {
             send(ws, MSG.ERROR, { message: result.error });
@@ -146,16 +220,33 @@ export function createGameServer({ port = Number(process.env.PORT) || 3001, serv
           }
           break;
         }
+        case MSG.SEND_EMOTE: {
+          const result = manager.recordEmote(playerId, data.emoteId);
+          if (!result || result.rateLimited) break;
+          for (const p of result.room.players) {
+            send(sockets.get(p.id), MSG.EMOTE_EVENT, result.event);
+          }
+          for (const s of result.room.spectators) {
+            send(sockets.get(s.id), MSG.EMOTE_EVENT, result.event);
+          }
+          break;
+        }
+        case MSG.SPECTATOR_CHEER: {
+          const result = manager.recordCheer(playerId, data.emoji);
+          if (!result || result.rateLimited) break;
+          for (const p of result.room.players) {
+            send(sockets.get(p.id), MSG.CHEER_EVENT, result.event);
+          }
+          for (const s of result.room.spectators) {
+            send(sockets.get(s.id), MSG.CHEER_EVENT, result.event);
+          }
+          break;
+        }
         case MSG.BARK_TELEMETRY: {
           const result = manager.processBarkTelemetry(playerId, data);
           if (!result) break;
 
-          // Relay opponent bark animation & live similarity to the other player
-          for (const p of result.room.players) {
-            if (p.id !== playerId) {
-              send(sockets.get(p.id), MSG.OPPONENT_BARK, result.broadcastBark);
-            }
-          }
+          broadcastRoomPeers(result.room, playerId, MSG.OPPONENT_BARK, result.broadcastBark);
 
           if (result.matchEnded) {
             broadcastRoom(result.room, MSG.MATCH_RESULT);
@@ -184,12 +275,46 @@ export function createGameServer({ port = Number(process.env.PORT) || 3001, serv
 
     ws.on('close', () => {
       sockets.delete(playerId);
-      const remainingRoom = manager.leaveCurrentRoom(playerId);
-      if (remainingRoom) {
-        broadcastRoom(remainingRoom, MSG.ROOM_STATE, {
-          notice: 'Opponent disconnected. Returned to room lobby.'
-        });
+      const disc = manager.markDisconnected(playerId);
+      if (!disc) return;
+
+      if (!disc.isFighter) {
+        if (disc.room) broadcastRoom(disc.room, MSG.ROOM_STATE);
+        return;
       }
+
+      const { room, player } = disc;
+      const token = player.sessionToken;
+      broadcastRoom(room, MSG.ROOM_STATE, {
+        notice: `${player.name} connection interrupted — waiting ${Math.round(reconnectGraceMs / 1000)}s to reconnect...`
+      });
+
+      clearDisconnectTimer(token);
+      const timer = setTimeout(() => {
+        disconnectTimers.delete(token);
+        const activeRoom = manager.getRoomByPlayer(player.id);
+        const stillSameDisconnected = activeRoom?.players.find(
+          (p) => p.id === player.id && !p.connected
+        );
+        if (!stillSameDisconnected) return;
+
+        if (activeRoom.players.length === 1 && activeRoom.spectators.length > 0) {
+          for (const s of activeRoom.spectators) {
+            send(sockets.get(s.id), MSG.ERROR, {
+              message: 'Host left the room.',
+              roomClosed: true
+            });
+          }
+        }
+
+        const remainingRoom = manager.leaveCurrentRoom(player.id);
+        if (remainingRoom) {
+          broadcastRoom(remainingRoom, MSG.ROOM_STATE, {
+            notice: 'Opponent disconnected. Returned to room lobby.'
+          });
+        }
+      }, reconnectGraceMs);
+      disconnectTimers.set(token, timer);
     });
   });
 
@@ -211,6 +336,8 @@ export function createGameServer({ port = Number(process.env.PORT) || 3001, serv
     manager,
     close() {
       clearInterval(tickInterval);
+      for (const t of disconnectTimers.values()) clearTimeout(t);
+      disconnectTimers.clear();
       wss.close();
       server.close();
     }
