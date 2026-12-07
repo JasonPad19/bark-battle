@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BREEDS } from '../shared/breeds.js';
 import { RoomManager } from '../server/roomManager.js';
 import { MATCH_MODES, ROOM_STATES } from '../shared/protocol.js';
 
@@ -187,4 +188,108 @@ describe('RoomManager', () => {
     expect(room.balance).toBe(50);
     expect(room.players.every((p) => !p.ready)).toBe(true);
   });
+
+  it('verifies acoustic features server-side and rejects inflated breedSimilarity claims', () => {
+    const mgr = new RoomManager();
+    const room = mgr.createRoom('p1', { name: 'P1', breedId: 'pomeranian' });
+    mgr.joinRoom('p2', room.code, { name: 'P2', breedId: 'bulldog' });
+    mgr.setReady('p1', true, 1000);
+    mgr.setReady('p2', true, 1000);
+    mgr.tick(4100);
+
+    // P1 sends deep Bulldog-like features while pretending breedSimilarity: 0.99 for Pomeranian
+    const res = mgr.processBarkTelemetry(
+      'p1',
+      {
+        volume: 0.72,
+        jawOpen: 0.85,
+        authenticity: 0.99,
+        breedSimilarity: 0.99,
+        matchedBreedId: 'pomeranian',
+        isBarkBurst: true,
+        features: {
+          f0Hz: 145,
+          centroidHz: 620,
+          durationMs: 280,
+          roughness: 0.78,
+          cadenceHz: 3,
+          pitchGlide: 0.4
+        },
+        rawSignal: {
+          rms: 0.18,
+          harmonicity: 0.7,
+          spectralFlatness: 0.22,
+          zcr: 0.06,
+          attackSharpness: 0.75,
+          spectralFlux: 0.55
+        }
+      },
+      5000
+    );
+
+    expect(res.broadcastBark.breedSimilarity).toBeLessThan(0.55);
+    expect(res.broadcastBark.authenticity).toBeGreaterThan(0.5);
+  });
+
+  it('runs Best-of-3 series with ROUND_OVER transitions, Roulette mode, arena theme, voteRematch, and metrics', () => {
+    const mgr = new RoomManager();
+    const room = mgr.createRoom('p1', { name: 'Alice', breedId: 'shiba' });
+    mgr.joinRoom('p2', room.code, { name: 'Bob', breedId: 'husky' });
+    mgr.setSettings('p1', {
+      mode: MATCH_MODES.ROULETTE,
+      seriesType: 'bo3',
+      arenaTheme: 'izakaya',
+      roundSeconds: 20
+    });
+    expect(room.settings.arenaTheme).toBe('izakaya');
+    expect(room.settings.seriesType).toBe('bo3');
+
+    mgr.setReady('p1', true, 1000);
+    mgr.setReady('p2', true, 1000);
+    expect(BREEDS[room.players[0].breedId]).toBeDefined();
+    expect(BREEDS[room.players[1].breedId]).toBeDefined();
+    mgr.tick(4100);
+
+    // Round 1 KO by p1 (6 bursts from 50 -> >= 98)
+    for (let i = 0; i < 6; i++) {
+      mgr.processBarkTelemetry(
+        'p1',
+        { volume: 0.9, jawOpen: 0.95, authenticity: 0.94, breedSimilarity: 0.95, isBarkBurst: true },
+        5000 + i * 450
+      );
+    }
+    expect(room.state).toBe(ROOM_STATES.ROUND_OVER);
+    expect(room.roundWins[0]).toBe(1);
+
+    // Advance past ROUND_OVER_SECONDS (3s) -> Round 2 countdown
+    mgr.tick(11000);
+    expect(room.state).toBe(ROOM_STATES.COUNTDOWN);
+    expect(room.roundNumber).toBe(2);
+    mgr.tick(14200);
+    expect(room.state).toBe(ROOM_STATES.FIGHTING);
+
+    // Round 2 KO by p1 -> Series FINISHED (2-0)
+    for (let i = 0; i < 6; i++) {
+      mgr.processBarkTelemetry(
+        'p1',
+        { volume: 0.9, jawOpen: 0.95, authenticity: 0.94, breedSimilarity: 0.95, isBarkBurst: true },
+        14600 + i * 450
+      );
+    }
+    expect(room.state).toBe(ROOM_STATES.FINISHED);
+    expect(room.winnerSlot).toBe(0);
+
+    // Rematch vote flow: 1/2 stays finished, 2/2 returns to lobby
+    const v1 = mgr.voteRematch('p1');
+    expect(v1.readyToLobby).toBe(false);
+    expect(room.rematchVotes).toEqual(['p1']);
+    const v2 = mgr.voteRematch('p2');
+    expect(v2.readyToLobby).toBe(true);
+    expect(room.state).toBe(ROOM_STATES.LOBBY);
+
+    const metrics = mgr.getMetrics();
+    expect(metrics.matchesFinished).toBeGreaterThanOrEqual(1);
+    expect(metrics.activeRooms).toBe(1);
+  });
 });
+

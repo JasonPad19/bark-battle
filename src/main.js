@@ -1,10 +1,12 @@
 import './styles/main.css';
+import { ARENAS } from '../shared/arenas.js';
 import { BREEDS, BREED_LIST } from '../shared/breeds.js';
 import { ACCESSORIES, ACCESSORY_LIST, CHEER_EMOJIS, EMOTES, EMOTE_LIST } from '../shared/cosmetics.js';
 import { MATCH_MODES, MSG, ROOM_STATES } from '../shared/protocol.js';
 import { RoomManager } from '../server/roomManager.js';
 import { BarkAnalyzer } from './audio/barkAnalyzer.js';
 import { soundFx } from './audio/soundFx.js';
+import { LANG_ORDER, loadLang, saveLang, tr } from './i18n/translations.js';
 import { GameClient } from './net/gameClient.js';
 import { VoicePeer } from './net/voicePeer.js';
 import { BarkArenaScene } from './scene/BarkArenaScene.js';
@@ -38,6 +40,7 @@ const appState = {
   role: 'player', // 'player' | 'spectator'
   room: null,
   profile: initialProfile,
+  lang: loadLang(),
   selectedBreedId: BREEDS[initialProfile.favoriteBreed] ? initialProfile.favoriteBreed : 'pomeranian',
   selectedAccessoryId: ACCESSORIES[initialProfile.preferredAccessory]
     ? initialProfile.preferredAccessory
@@ -57,6 +60,7 @@ const appState = {
   lastLobbyTelemetryAt: 0,
   lastFightTelemetryAt: 0,
   soloMode: false,
+  soloDifficulty: 'brawler',
   soloManager: null,
   soloTickTimer: null,
   soloAiTimer: null
@@ -76,7 +80,9 @@ if (typeof window !== 'undefined') {
       role: appState.role,
       soloMode: appState.soloMode,
       roomState: appState.room?.state || null,
-      feverActive: Boolean(appState.room?.feverActive)
+      feverActive: Boolean(appState.room?.feverActive),
+      arenaTheme: appState.room?.settings?.arenaTheme || 'plaza',
+      lang: appState.lang
     })
   };
 }
@@ -98,6 +104,51 @@ function applyReducedMotion(enabled, persist = true) {
   if (persist) {
     appState.profile = updateProfilePrefs({ reducedMotion: appState.reducedMotion });
   }
+}
+
+function applyLanguage(lang) {
+  appState.lang = saveLang(lang);
+  const t = (key) => tr(appState.lang, key);
+  const setText = (id, text) => {
+    const node = el(id);
+    if (node) node.textContent = text;
+  };
+  setText('btn-cycle-lang', `🌐 ${t('langLabel')}`);
+  const sub = document.querySelector('.title-sub');
+  if (sub) sub.textContent = t('subtitle');
+  setText('btn-sample-bark', t('hearBark'));
+  setText('btn-enable-mic', appState.micEnabled ? t('micReady') : t('enableMic'));
+  setText('btn-create-room', t('createRoom'));
+  setText('btn-join-room', t('joinBtn'));
+  setText('btn-solo-practice', t('soloBtn'));
+  setText('btn-leave-lobby', t('leaveBtn'));
+  setText('btn-replay-best-bark', t('replayBestBark'));
+  setText('btn-copy-brag', t('copyBrag'));
+  setText('btn-rematch', t('rematchBtn'));
+}
+
+function updateRoundPips(room) {
+  const isBo3 = room?.settings?.seriesType === 'bo3';
+  const seriesPill = el('series-pill');
+  const p1Pips = el('p1-round-pips');
+  const p2Pips = el('p2-round-pips');
+  if (!seriesPill || !p1Pips || !p2Pips) return;
+
+  seriesPill.classList.toggle('hidden', !isBo3);
+  if (!isBo3) {
+    p1Pips.innerHTML = '';
+    p2Pips.innerHTML = '';
+    return;
+  }
+
+  seriesPill.textContent = `R${room.roundNumber || 1}/3`;
+  const wins = room.roundWins || [0, 0];
+  p1Pips.innerHTML = [0, 1]
+    .map((i) => `<span class="round-pip left ${i < (wins[0] || 0) ? 'won' : ''}"></span>`)
+    .join('');
+  p2Pips.innerHTML = [0, 1]
+    .map((i) => `<span class="round-pip right ${i < (wins[1] || 0) ? 'won' : ''}"></span>`)
+    .join('');
 }
 
 function refreshUtilitySummary() {
@@ -271,7 +322,7 @@ function triggerLocalEmote(emoteId) {
 function handleEmoteEvent(evt) {
   const em = EMOTES[evt.emoteId] || evt;
   arena.triggerEmote(evt.slot, em.anim || 'laugh');
-  soundFx.playEmote(evt.emoteId);
+  soundFx.playEmote(evt.emoteId, evt.slot);
 
   const pos = arena.getDogScreenPositions();
   const anchor = evt.slot === 0 ? pos.left : pos.right;
@@ -437,9 +488,9 @@ function updateTelemetryCard(slot, { similarityPct, pitchFit, toneFit, authPct, 
 
 function playSamplePreview() {
   soundFx.ensureContext();
-  soundFx.playBreedSample(appState.selectedBreedId);
   const you = appState.room?.players?.find((p) => p.id === appState.youId);
   const slot = you ? you.slot : 0;
+  soundFx.playBreedSample(appState.selectedBreedId, slot);
   arena.triggerBark(slot, { jawOpen: 0.9, similarity: 0.9, isBurst: true });
 }
 
@@ -454,11 +505,14 @@ function returnToEntryUI() {
   voicePeer.resetPeer();
 
   arena.resetToIdle();
+  arena.setArenaTheme('plaza');
   arena.setDogBreed(0, appState.selectedBreedId, appState.selectedAccessoryId);
   arena.setDogBreed(1, appState.selectedBreedId === 'shiba' ? 'pomeranian' : 'shiba', 'none');
   soundFx.setBgmMode('lobby');
+  updateRoundPips(null);
 
   el('arena-vignette').classList.remove('fever');
+  el('rematch-status-pill').textContent = '';
   el('entry-screen').classList.remove('hidden');
   el('room-lobby-screen').classList.add('hidden');
   el('battle-hud').classList.add('hidden');
@@ -485,7 +539,11 @@ function syncRoomUI(room) {
     appState.selectedAccessoryId = you.accessoryId || 'none';
     analyzer.setTarget(you.breedId, room.settings.mode);
     renderBreedAndAccessoryPickers();
+    voicePeer.setOpponentSlot(you.slot === 0 ? 1 : 0);
   }
+
+  const themeId = room.settings?.arenaTheme || 'plaza';
+  arena.setArenaTheme(ARENAS[themeId] ? themeId : 'plaza');
 
   if (p1 && (arena.dogBreeds[0] !== p1.breedId || arena.dogAccessories[0] !== (p1.accessoryId || 'none'))) {
     arena.setDogBreed(0, p1.breedId, p1.accessoryId || 'none');
@@ -498,11 +556,12 @@ function syncRoomUI(room) {
   const inLobby = room.state === ROOM_STATES.LOBBY;
   const inCountdown = room.state === ROOM_STATES.COUNTDOWN;
   const inFight = room.state === ROOM_STATES.FIGHTING;
+  const inRoundOver = room.state === ROOM_STATES.ROUND_OVER;
   const inResult = room.state === ROOM_STATES.FINISHED;
 
   el('room-lobby-screen').classList.toggle('hidden', !inLobby);
   el('battle-hud').classList.toggle('hidden', inLobby);
-  el('center-burst').classList.toggle('hidden', !inCountdown && !inFight);
+  el('center-burst').classList.toggle('hidden', !inCountdown && !inFight && !inRoundOver);
   el('fight-footer').classList.toggle('hidden', !inFight);
   el('result-screen').classList.toggle('hidden', !inResult);
 
@@ -510,11 +569,15 @@ function syncRoomUI(room) {
   el('lobby-room-code').textContent = room.code;
   el('lobby-spectator-pill').textContent = `👁 ${room.spectatorCount || 0}`;
   el('select-match-mode').value = room.settings.mode;
+  el('select-series-type').value = room.settings.seriesType || 'bo1';
+  el('select-arena-theme').value = ARENAS[themeId] ? themeId : 'plaza';
   el('select-round-seconds').value = String(room.settings.roundSeconds);
   el('chk-allow-tap-bark').checked = Boolean(room.settings.allowTapBark);
 
   const isHost = Boolean(you && (you.isHost || room.hostId === you.id || appState.soloMode));
   el('select-match-mode').disabled = !isHost;
+  el('select-series-type').disabled = !isHost;
+  el('select-arena-theme').disabled = !isHost;
   el('select-round-seconds').disabled = !isHost;
   el('chk-allow-tap-bark').disabled = !isHost;
 
@@ -538,11 +601,11 @@ function syncRoomUI(room) {
   el('slot1-ready').textContent = p2 ? (p2.connected === false ? 'Reconnecting...' : p2.ready ? 'READY!' : 'Not Ready') : 'Waiting';
   el('slot1-ready').classList.toggle('ready', Boolean(p2?.ready));
 
-  el('lobby-customizers').classList.toggle('hidden', isSpec);
+  el('lobby-customizers').classList.toggle('hidden', isSpec || room.settings.mode === MATCH_MODES.ROULETTE);
   el('lobby-spectator-cheer-bar').classList.toggle('hidden', !isSpec);
   el('btn-ready-toggle').classList.toggle('hidden', isSpec);
   if (you) {
-    el('btn-ready-toggle').textContent = you.ready ? 'Cancel Ready' : 'READY TO BARK!';
+    el('btn-ready-toggle').textContent = you.ready ? tr(appState.lang, 'cancelReady') : tr(appState.lang, 'readyBtn');
   }
 
   // Top Battle HUD
@@ -550,6 +613,7 @@ function syncRoomUI(room) {
   el('hud-p1-breed').textContent = p1 ? BREEDS[p1.breedId].name : '--';
   el('hud-p2-name').textContent = p2 ? p2.name : 'Right Dog';
   el('hud-p2-breed').textContent = p2 ? BREEDS[p2.breedId].name : '--';
+  updateRoundPips(room);
 
   const bal = Math.max(0, Math.min(100, room.balance));
   el('tug-left-fill').style.width = `${bal}%`;
@@ -576,7 +640,7 @@ function syncRoomUI(room) {
     soundFx.playFeverHorn();
     soundFx.setBgmMode('fever');
     popCenterKanji('🔥叫！');
-    showCenterCallout('FEVER TIME! 1.5x BARK POWER!');
+    showCenterCallout(tr(appState.lang, 'feverBanner'));
     announce('Fever Time! Final 10 seconds at 1.5x bark power!');
   } else if (!feverOn && appState.lastFeverActive) {
     arena.setFeverMode(false);
@@ -589,7 +653,11 @@ function syncRoomUI(room) {
   el('p1-tel-title').textContent = p1?.id === appState.youId ? 'YOU (L)' : `${p1?.name || 'LEFT'}`;
   el('p2-tel-title').textContent = p2?.id === appState.youId ? 'YOU (R)' : `${p2?.name || 'RIGHT'}`;
   el('fight-mode-pill').textContent =
-    room.settings.mode === MATCH_MODES.FREESTYLE ? 'Freestyle' : 'Target Breed';
+    room.settings.mode === MATCH_MODES.ROULETTE
+      ? 'Breed Roulette'
+      : room.settings.mode === MATCH_MODES.FREESTYLE
+        ? 'Freestyle'
+        : 'Target Breed';
 
   // Role-specific fight footer controls
   el('battle-emote-bar').classList.toggle('hidden', isSpec);
@@ -598,6 +666,10 @@ function syncRoomUI(room) {
   el('btn-tap-bark').classList.toggle('hidden', !tapVisible);
 
   // State transitions
+  if (inCountdown && appState.lastRoomState === ROOM_STATES.LOBBY) {
+    analyzer.resetBestBarkClip();
+  }
+
   if (inCountdown && appState.lastCountdown !== room.countdownRemaining) {
     appState.lastCountdown = room.countdownRemaining;
     appState.recordedFinishMatchKey = null;
@@ -609,15 +681,29 @@ function syncRoomUI(room) {
   if (inFight && appState.lastRoomState !== ROOM_STATES.FIGHTING) {
     appState.lastCountdown = null;
     appState.recordedFinishMatchKey = null;
+    if ((room.roundNumber || 1) === 1 && appState.lastRoomState === ROOM_STATES.LOBBY) {
+      analyzer.resetBestBarkClip();
+    }
     arena.resetToIdle();
     soundFx.setBgmMode(feverOn ? 'fever' : 'battle');
     popCenterKanji('叫！');
-    showCenterCallout('BARK NOW!');
+    showCenterCallout(tr(appState.lang, 'barkNow'));
     soundFx.playCountdownTick(0);
     announce('Battle started! Bark now!');
     if (!appState.soloMode && you?.slot === 0 && appState.micEnabled) {
       voicePeer.initiateCall();
     }
+  }
+
+  if (inRoundOver && appState.lastRoomState !== ROOM_STATES.ROUND_OVER) {
+    const rw = room.players.find((p) => p.slot === room.roundWinnerSlot);
+    const msg = rw
+      ? `ROUND ${room.roundNumber || 1}: ${rw.name} WINS! Next round in 3s...`
+      : `ROUND ${room.roundNumber || 1} DRAW! Next round in 3s...`;
+    popCenterKanji('勝！');
+    showCenterCallout(msg);
+    soundFx.playVictory(Boolean(you && rw && you.id === rw.id));
+    announce(msg);
   }
 
   if (inLobby && appState.lastRoomState !== ROOM_STATES.LOBBY) {
@@ -628,6 +714,18 @@ function syncRoomUI(room) {
   if (inResult && appState.lastRoomState !== ROOM_STATES.FINISHED) {
     soundFx.setBgmMode('lobby');
     renderResultScreen(room);
+  }
+
+  const votes = room.rematchVotes || [];
+  const rematchPill = el('rematch-status-pill');
+  if (rematchPill) {
+    if (!inResult || votes.length === 0) {
+      rematchPill.textContent = '';
+    } else if (you && votes.includes(you.id)) {
+      rematchPill.textContent = `Rematch requested (${votes.length}/2) — Waiting for opponent...`;
+    } else {
+      rematchPill.textContent = `Opponent wants a rematch! (${votes.length}/2)`;
+    }
   }
 
   appState.lastRoomState = room.state;
@@ -717,6 +815,8 @@ function renderResultScreen(room) {
     `;
   }
 
+  const bestClip = analyzer.getBestBarkClip();
+  el('btn-replay-best-bark').classList.toggle('hidden', !bestClip);
   el('btn-rematch').classList.toggle('hidden', appState.role === 'spectator');
   announce(el('result-headline').textContent);
 }
@@ -735,7 +835,7 @@ function sendTapBarkBurst() {
   const you = appState.room.players.find((p) => p.id === appState.youId);
   const slot = you ? you.slot : 0;
 
-  soundFx.playBreedSample(bId);
+  soundFx.playBreedSample(bId, slot);
   arena.triggerBark(slot, { jawOpen: 0.9, similarity: sim, isBurst: true });
   spawnFloatingPopup(slot, `${Math.round(sim * 100)}% ${BREEDS[bId].name.toUpperCase()}!`, false);
 
@@ -770,6 +870,12 @@ function sendTapBarkBurst() {
 }
 
 // ==================== SOLO WARM-UP VS. AI DOG ====================
+const SOLO_AI_PRESETS = {
+  chill: { intervalMs: 1900, minSim: 0.52, maxSim: 0.68, minAuth: 0.62 },
+  brawler: { intervalMs: 1400, minSim: 0.64, maxSim: 0.84, minAuth: 0.72 },
+  alpha: { intervalMs: 950, minSim: 0.76, maxSim: 0.93, minAuth: 0.82 }
+};
+
 function stopSoloTimers() {
   clearInterval(appState.soloTickTimer);
   clearInterval(appState.soloAiTimer);
@@ -781,6 +887,10 @@ function startSoloPractice({ micFallback = false } = {}) {
   stopSoloTimers();
   appState.soloMode = true;
   appState.role = 'player';
+  const difficultyId = el('select-solo-difficulty')?.value || appState.soloDifficulty || 'brawler';
+  appState.soloDifficulty = SOLO_AI_PRESETS[difficultyId] ? difficultyId : 'brawler';
+  const aiPreset = SOLO_AI_PRESETS[appState.soloDifficulty];
+
   const mgr = new RoomManager();
   appState.soloManager = mgr;
   appState.youId = 'solo_you';
@@ -807,8 +917,8 @@ function startSoloPractice({ micFallback = false } = {}) {
   syncRoomUI(mgr.serializeRoom(room));
   soundFx.setBgmMode('lobby');
   el('room-notice').textContent = micFallback
-    ? 'Mic unavailable — Tap-to-Bark (Space / button) enabled for Solo Warm-Up!'
-    : 'Solo Warm-Up mode: Click "READY TO BARK!" to spar against the AI dog.';
+    ? `Mic unavailable — Tap-to-Bark enabled (${appState.soloDifficulty.toUpperCase()} AI)!`
+    : `Solo Warm-Up (${appState.soloDifficulty.toUpperCase()} AI): Click "READY TO BARK!" to spar.`;
 
   appState.soloTickTimer = setInterval(() => {
     if (!appState.soloMode || !appState.soloManager) return;
@@ -823,8 +933,8 @@ function startSoloPractice({ micFallback = false } = {}) {
     const activeRoom = appState.soloManager.getRoomByPlayer('solo_you');
     if (!activeRoom || activeRoom.state !== ROOM_STATES.FIGHTING) return;
 
-    const sim = 0.64 + Math.random() * 0.23;
-    const auth = 0.72 + Math.random() * 0.2;
+    const sim = aiPreset.minSim + Math.random() * (aiPreset.maxSim - aiPreset.minSim);
+    const auth = aiPreset.minAuth + Math.random() * 0.16;
     const aiPlayer = activeRoom.players.find((p) => p.id === 'solo_ai');
     const bId = aiPlayer?.breedId || 'shiba';
 
@@ -846,7 +956,7 @@ function startSoloPractice({ micFallback = false } = {}) {
 
     if (res) {
       handleIncomingBark(res.broadcastBark);
-      if (!appState.micMutedRemote) soundFx.playBreedSample(bId);
+      if (!appState.micMutedRemote) soundFx.playBreedSample(bId, 1);
       syncRoomUI(appState.soloManager.serializeRoom(res.room));
     }
 
@@ -855,7 +965,7 @@ function startSoloPractice({ micFallback = false } = {}) {
       const em = EMOTES[pick];
       handleEmoteEvent({ slot: 1, emoteId: em.id, emoji: em.emoji, label: em.label, anim: em.anim });
     }
-  }, 1450);
+  }, aiPreset.intervalMs);
 }
 
 function handleIncomingBark(bark) {
@@ -892,6 +1002,17 @@ client.on('connection', ({ connected }) => {
   pill.textContent = connected ? 'Online Ready' : 'Reconnecting...';
   pill.classList.toggle('online', connected);
   pill.classList.toggle('offline', !connected);
+  if (!connected) {
+    el('util-ping-pill')?.classList.add('hidden');
+  }
+});
+
+client.on('latency', ({ rttMs }) => {
+  const pingEl = el('util-ping-pill');
+  if (!pingEl) return;
+  pingEl.textContent = `${rttMs}ms`;
+  pingEl.classList.remove('hidden', 'good', 'warn', 'bad');
+  pingEl.classList.add(rttMs <= 80 ? 'good' : rttMs <= 160 ? 'warn' : 'bad');
 });
 
 client.on(MSG.ROOM_STATE, (data) => {
@@ -981,7 +1102,7 @@ function audioLoop() {
 
   if (appState.room?.state === ROOM_STATES.FIGHTING && appState.role === 'player') {
     if (sample.isBarkBurst && sample.authenticity >= 0.36) {
-      soundFx.playBarkImpact(sample.breedSimilarity);
+      soundFx.playBarkImpact(sample.breedSimilarity, yourSlot);
       const bName = BREEDS[sample.matchedBreedId]?.name || 'Dog';
       if (simPct >= 60) {
         popCenterKanji('叫！');
@@ -1012,7 +1133,9 @@ function audioLoop() {
         f0Hz: sample.f0Hz,
         durationMs: sample.durationMs,
         isBarkBurst: sample.isBarkBurst,
-        hint: sample.hint
+        hint: sample.hint,
+        features: sample.features,
+        rawSignal: sample.rawSignal
       };
 
       if (appState.soloMode && appState.soloManager) {
@@ -1174,18 +1297,49 @@ el('btn-copy-invite').addEventListener('click', () => {
   });
 });
 
+el('btn-cycle-lang').addEventListener('click', () => {
+  soundFx.playClick();
+  const idx = LANG_ORDER.indexOf(appState.lang);
+  const next = LANG_ORDER[(idx + 1) % LANG_ORDER.length];
+  applyLanguage(next);
+});
+
 el('select-match-mode').addEventListener('change', (e) => {
   if (appState.soloMode && appState.soloManager) {
     const res = appState.soloManager.setSettings(appState.youId, { mode: e.target.value });
+    appState.soloManager.setReady('solo_ai', true);
     if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
   } else {
     client.setSettings({ mode: e.target.value });
   }
 });
 
+el('select-series-type').addEventListener('change', (e) => {
+  if (appState.soloMode && appState.soloManager) {
+    const res = appState.soloManager.setSettings(appState.youId, { seriesType: e.target.value });
+    appState.soloManager.setReady('solo_ai', true);
+    if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
+  } else {
+    client.setSettings({ seriesType: e.target.value });
+  }
+});
+
+el('select-arena-theme').addEventListener('change', (e) => {
+  const themeId = e.target.value;
+  arena.setArenaTheme(themeId);
+  if (appState.soloMode && appState.soloManager) {
+    const res = appState.soloManager.setSettings(appState.youId, { arenaTheme: themeId });
+    appState.soloManager.setReady('solo_ai', true);
+    if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
+  } else {
+    client.setSettings({ arenaTheme: themeId });
+  }
+});
+
 el('select-round-seconds').addEventListener('change', (e) => {
   if (appState.soloMode && appState.soloManager) {
     const res = appState.soloManager.setSettings(appState.youId, { roundSeconds: Number(e.target.value) });
+    appState.soloManager.setReady('solo_ai', true);
     if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
   } else {
     client.setSettings({ roundSeconds: Number(e.target.value) });
@@ -1195,6 +1349,7 @@ el('select-round-seconds').addEventListener('change', (e) => {
 el('chk-allow-tap-bark').addEventListener('change', (e) => {
   if (appState.soloMode && appState.soloManager) {
     const res = appState.soloManager.setSettings(appState.youId, { allowTapBark: e.target.checked });
+    appState.soloManager.setReady('solo_ai', true);
     if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
   } else {
     client.setSettings({ allowTapBark: e.target.checked });
@@ -1208,6 +1363,7 @@ el('btn-ready-toggle').addEventListener('click', async () => {
   }
   const you = appState.room?.players?.find((p) => p.id === appState.youId);
   if (appState.soloMode && appState.soloManager) {
+    appState.soloManager.setReady('solo_ai', true, Date.now());
     const res = appState.soloManager.setReady(appState.youId, !(you?.ready), Date.now());
     if (res.room) syncRoomUI(appState.soloManager.serializeRoom(res.room));
   } else {
@@ -1222,6 +1378,16 @@ el('btn-toggle-voice').addEventListener('click', () => {
   el('btn-toggle-voice').textContent = appState.micMutedRemote ? '🔇 Voice: OFF' : '🔊 Voice: ON';
 });
 
+el('btn-replay-best-bark').addEventListener('click', () => {
+  soundFx.ensureContext();
+  const clip = analyzer.getBestBarkClip();
+  if (!clip) return;
+  soundFx.playPcmClip(clip.samples, clip.sampleRate);
+  const you = appState.room?.players?.find((p) => p.id === appState.youId);
+  const slot = you ? you.slot : 0;
+  arena.triggerBark(slot, { jawOpen: 0.9, similarity: clip.similarity, isBurst: true });
+});
+
 el('btn-copy-brag').addEventListener('click', () => {
   if (!appState.room) return;
   const you = appState.room.players.find((p) => p.id === appState.youId);
@@ -1229,7 +1395,7 @@ el('btn-copy-brag').addEventListener('click', () => {
   navigator.clipboard?.writeText(text).then(() => {
     el('btn-copy-brag').textContent = '✓ Copied!';
     setTimeout(() => {
-      el('btn-copy-brag').textContent = '📋 Copy Brag Card';
+      el('btn-copy-brag').textContent = tr(appState.lang, 'copyBrag');
     }, 1800);
   }).catch(() => {});
 });
@@ -1293,6 +1459,7 @@ if (urlRoom) {
 }
 
 applyReducedMotion(appState.reducedMotion, false);
+applyLanguage(appState.lang);
 refreshUtilitySummary();
 initComboStrips();
 renderBreedAndAccessoryPickers();

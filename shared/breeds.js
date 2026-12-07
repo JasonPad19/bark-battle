@@ -323,3 +323,70 @@ export function identifyBestBreed(features) {
   }
   return best;
 }
+
+function clamp01(v) {
+  return Math.max(0, Math.min(1, v));
+}
+
+/**
+ * Pure-JS canine bark authenticity scorer shared between client DSP and server verification.
+ */
+export function computeCanineAuthenticity({
+  rms,
+  harmonicity,
+  centroidHz,
+  spectralFlatness,
+  zcr,
+  durationMs,
+  pitchGlide,
+  attackSharpness,
+  spectralFlux = 0.35,
+  mlAdjustment = null
+}) {
+  if (rms < 0.015) return 0;
+
+  const harmonicScore = clamp01((harmonicity - 0.18) / 0.54);
+  const tonalContrast = clamp01(1 - spectralFlatness * 1.2);
+
+  let bandScore = 0;
+  if (centroidHz >= 210 && centroidHz <= 3200) {
+    bandScore = 1;
+  } else if (centroidHz > 100 && centroidHz < 4200) {
+    bandScore = 0.52;
+  }
+
+  const burstPunch = Math.max(0.1, clamp01(attackSharpness * 0.65 + spectralFlux * 0.75));
+
+  let envScore = 0.65;
+  if (durationMs >= 55 && durationMs <= 520) {
+    envScore = 1.0;
+  } else if (durationMs > 520 && durationMs <= 900) {
+    envScore = 0.7;
+  } else if (durationMs > 900) {
+    envScore = Math.max(0.18, Math.min(0.7, 1 - (durationMs - 900) / 1200));
+  }
+
+  const glideScore = Math.max(0.25, clamp01(0.32 + pitchGlide * 0.95));
+  const zcrPenalty = zcr > 0.32 ? 0.55 : 1.0;
+
+  let raw =
+    (harmonicScore * 0.33 +
+      tonalContrast * 0.14 +
+      bandScore * 0.14 +
+      burstPunch * 0.19 +
+      envScore * 0.11 +
+      glideScore * 0.09) *
+    zcrPenalty;
+
+  if (mlAdjustment) {
+    const { dogScore = 0, speechScore = 0 } = mlAdjustment;
+    if (dogScore >= 0.14) {
+      raw = raw * 0.68 + clamp01(0.65 + dogScore * 0.8) * 0.32;
+    } else if (speechScore > 0.45 && dogScore < 0.06) {
+      raw *= 0.62;
+    }
+  }
+
+  return clamp01(raw);
+}
+

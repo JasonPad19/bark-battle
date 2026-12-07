@@ -1,6 +1,13 @@
-import { computeBreedSimilarity, identifyBestBreed, BREEDS } from '../../shared/breeds.js';
+import {
+  computeBreedSimilarity,
+  computeCanineAuthenticity,
+  identifyBestBreed,
+  BREEDS
+} from '../../shared/breeds.js';
 import { MATCH_MODES } from '../../shared/protocol.js';
 import { YamnetVerifier } from './yamnetVerifier.js';
+
+export { computeCanineAuthenticity };
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -185,71 +192,6 @@ export function computeSpectralStats(freqMagnitudes, sampleRate = 44100, fftSize
 }
 
 /**
- * Computes how authentically a sound burst resembles a canine vocalization
- * rather than background hiss, flat drone, human speech, or mic bumps.
- */
-export function computeCanineAuthenticity({
-  rms,
-  harmonicity,
-  centroidHz,
-  spectralFlatness,
-  zcr,
-  durationMs,
-  pitchGlide,
-  attackSharpness,
-  spectralFlux = 0.35,
-  mlAdjustment = null
-}) {
-  if (rms < 0.015) return 0;
-
-  const harmonicScore = clamp((harmonicity - 0.18) / 0.54, 0, 1);
-  const tonalContrast = clamp(1 - spectralFlatness * 1.2, 0, 1);
-
-  let bandScore = 0;
-  if (centroidHz >= 210 && centroidHz <= 3200) {
-    bandScore = 1;
-  } else if (centroidHz > 100 && centroidHz < 4200) {
-    bandScore = 0.52;
-  }
-
-  // Sharp canine bark onset combines RMS spike + spectral flux burst
-  const burstPunch = clamp(attackSharpness * 0.65 + spectralFlux * 0.75, 0.1, 1);
-
-  let envScore = 0.65;
-  if (durationMs >= 55 && durationMs <= 520) {
-    envScore = 1.0;
-  } else if (durationMs > 520 && durationMs <= 900) {
-    envScore = 0.7;
-  } else if (durationMs > 900) {
-    envScore = clamp(1 - (durationMs - 900) / 1200, 0.18, 0.7);
-  }
-
-  const glideScore = clamp(0.32 + pitchGlide * 0.95, 0.25, 1);
-  const zcrPenalty = zcr > 0.32 ? 0.55 : 1.0;
-
-  let raw =
-    (harmonicScore * 0.33 +
-      tonalContrast * 0.14 +
-      bandScore * 0.14 +
-      burstPunch * 0.19 +
-      envScore * 0.11 +
-      glideScore * 0.09) *
-    zcrPenalty;
-
-  // Fuse optional on-device MediaPipe YAMNet score when active
-  if (mlAdjustment) {
-    const { dogScore, speechScore } = mlAdjustment;
-    if (dogScore >= 0.14) {
-      raw = raw * 0.68 + clamp(0.65 + dogScore * 0.8, 0, 1) * 0.32;
-    } else if (speechScore > 0.45 && dogScore < 0.06) {
-      raw *= 0.62;
-    }
-  }
-
-  return clamp(raw, 0, 1);
-}
-
-/**
  * Stateful real-time microphone analyzer + burst tracker for Bark Battle.
  */
 export class BarkAnalyzer {
@@ -285,6 +227,15 @@ export class BarkAnalyzer {
   setTarget(breedId, mode = MATCH_MODES.BREED_TARGET) {
     if (BREEDS[breedId]) this.targetBreedId = breedId;
     this.mode = mode;
+  }
+
+  resetBestBarkClip() {
+    this.bestBarkClip = null;
+    this.burstPcmChunks = [];
+  }
+
+  getBestBarkClip() {
+    return this.bestBarkClip || null;
   }
 
   async getAudioInputDevices() {
@@ -403,6 +354,7 @@ export class BarkAnalyzer {
 
     let isBarkBurst = false;
     let completedBurstDurationMs = 0;
+    let completedBurstPcm = null;
 
     if (!this.inBurst && rms >= activeThreshold) {
       this.inBurst = true;
@@ -411,6 +363,7 @@ export class BarkAnalyzer {
       this.burstF0Samples = f0Hz > 50 ? [f0Hz] : [];
       this.burstCentroidSamples = [spectral.centroidHz];
       this.burstRoughnessSamples = [roughness];
+      this.burstPcmChunks = [new Float32Array(timeSamples)];
       this.burstAttackMax = attackSharpness;
       this.burstFluxMax = spectralFlux;
     } else if (this.inBurst) {
@@ -420,6 +373,9 @@ export class BarkAnalyzer {
       if (f0Hz > 50) this.burstF0Samples.push(f0Hz);
       this.burstCentroidSamples.push(spectral.centroidHz);
       this.burstRoughnessSamples.push(roughness);
+      if (this.burstPcmChunks.length < 36) {
+        this.burstPcmChunks.push(new Float32Array(timeSamples));
+      }
 
       const elapsed = nowMs - this.burstStartMs;
       if (
@@ -431,12 +387,23 @@ export class BarkAnalyzer {
           completedBurstDurationMs = elapsed;
           this.lastBurstEmittedMs = nowMs;
           this.recentBurstTimes.push(nowMs);
+          if (this.burstPcmChunks.length > 0) {
+            const totalLen = this.burstPcmChunks.reduce((acc, c) => acc + c.length, 0);
+            completedBurstPcm = new Float32Array(totalLen);
+            let off = 0;
+            for (const c of this.burstPcmChunks) {
+              completedBurstPcm.set(c, off);
+              off += c.length;
+            }
+          }
         }
         if (rms < releaseThreshold) {
           this.inBurst = false;
+          this.burstPcmChunks = [];
         } else {
           this.burstStartMs = nowMs;
           this.burstF0Samples = f0Hz > 50 ? [f0Hz] : [];
+          this.burstPcmChunks = [new Float32Array(timeSamples)];
         }
       }
     }
@@ -479,19 +446,23 @@ export class BarkAnalyzer {
     };
 
     const mlAdjustment = this.yamnet.getAdjustment();
+    const rawSignal = {
+      rms,
+      harmonicity,
+      spectralFlatness: spectral.spectralFlatness,
+      zcr,
+      attackSharpness: this.burstAttackMax,
+      spectralFlux: this.burstFluxMax,
+      mlAdjustment
+    };
+
     const authenticity =
       normalizedVol > 0.04
         ? computeCanineAuthenticity({
-            rms,
-            harmonicity,
+            ...rawSignal,
             centroidHz: avgCentroid,
-            spectralFlatness: spectral.spectralFlatness,
-            zcr,
             durationMs: Math.max(80, currentDurationMs),
-            pitchGlide,
-            attackSharpness: this.burstAttackMax,
-            spectralFlux: this.burstFluxMax,
-            mlAdjustment
+            pitchGlide
           })
         : 0;
 
@@ -499,6 +470,21 @@ export class BarkAnalyzer {
       this.mode === MATCH_MODES.FREESTYLE
         ? identifyBestBreed(features)
         : computeBreedSimilarity(features, this.targetBreedId);
+
+    if (
+      isBarkBurst &&
+      completedBurstPcm &&
+      authenticity >= 0.40 &&
+      (!this.bestBarkClip || match.similarity > this.bestBarkClip.similarity)
+    ) {
+      this.bestBarkClip = {
+        samples: completedBurstPcm,
+        sampleRate,
+        similarity: match.similarity,
+        similarityPct: Math.round(match.similarity * 100),
+        breedId: match.breedId
+      };
+    }
 
     const bestMatch = identifyBestBreed(features);
     const pitchDirection = this.computePitchDirection(features.f0Hz, match.breedId);
@@ -525,6 +511,8 @@ export class BarkAnalyzer {
       detectedBreedId: bestMatch.breedId,
       pitchDirection,
       breakdown: match.breakdown,
+      features,
+      rawSignal,
       isBarkBurst,
       mlStatus: this.yamnet.status,
       mlDogScore: mlAdjustment ? Math.round(mlAdjustment.dogScore * 100) : null,

@@ -6,6 +6,10 @@ export class VoicePeer {
     this.remoteAudio = null;
     this.mutedRemote = false;
     this.pendingCandidates = [];
+    this.opponentSlot = 1;
+    this.spatialCtx = null;
+    this.pannerNode = null;
+    this.gainNode = null;
   }
 
   setLocalStream(stream) {
@@ -20,11 +24,55 @@ export class VoicePeer {
     }
   }
 
+  setOpponentSlot(slot) {
+    this.opponentSlot = slot === 0 ? 0 : 1;
+    if (this.pannerNode) {
+      this.pannerNode.pan.value = this.opponentSlot === 0 ? -0.55 : 0.55;
+    }
+  }
+
   setRemoteMuted(muted) {
     this.mutedRemote = Boolean(muted);
     if (this.remoteAudio) {
       this.remoteAudio.muted = this.mutedRemote;
     }
+    if (this.gainNode) {
+      this.gainNode.gain.value = this.mutedRemote ? 0 : 1;
+    }
+  }
+
+  attachSpatialRemoteStream(stream) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx && typeof Ctx.prototype.createStereoPanner === 'function') {
+        if (!this.spatialCtx) this.spatialCtx = new Ctx();
+        if (this.spatialCtx.state === 'suspended') {
+          this.spatialCtx.resume().catch(() => {});
+        }
+        const src = this.spatialCtx.createMediaStreamSource(stream);
+        const panner = this.spatialCtx.createStereoPanner();
+        panner.pan.value = this.opponentSlot === 0 ? -0.55 : 0.55;
+        const gain = this.spatialCtx.createGain();
+        gain.gain.value = this.mutedRemote ? 0 : 1;
+
+        src.connect(panner);
+        panner.connect(gain);
+        gain.connect(this.spatialCtx.destination);
+        this.pannerNode = panner;
+        this.gainNode = gain;
+        return;
+      }
+    } catch {
+      // Fallback to standard <audio>
+    }
+
+    if (!this.remoteAudio) {
+      this.remoteAudio = new Audio();
+      this.remoteAudio.autoplay = true;
+    }
+    this.remoteAudio.srcObject = stream;
+    this.remoteAudio.muted = this.mutedRemote;
+    this.remoteAudio.play().catch(() => {});
   }
 
   ensurePeerConnection() {
@@ -47,13 +95,9 @@ export class VoicePeer {
     };
 
     pc.ontrack = (evt) => {
-      if (!this.remoteAudio) {
-        this.remoteAudio = new Audio();
-        this.remoteAudio.autoplay = true;
+      if (evt.streams?.[0]) {
+        this.attachSpatialRemoteStream(evt.streams[0]);
       }
-      this.remoteAudio.srcObject = evt.streams[0];
-      this.remoteAudio.muted = this.mutedRemote;
-      this.remoteAudio.play().catch(() => {});
     };
 
     this.pc = pc;
@@ -99,7 +143,7 @@ export class VoicePeer {
         }
       }
     } catch {
-      // Graceful fallback to telemetry-only mode
+      // Graceful fallback
     }
   }
 

@@ -39,6 +39,12 @@ export function createGameServer({
       return;
     }
 
+    if (req.url === '/metrics') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(manager.getMetrics(), null, 2));
+      return;
+    }
+
     if (!serveStatic || !fs.existsSync(DIST_DIR)) {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Bark Battle WebSocket server is running.');
@@ -193,7 +199,9 @@ export function createGameServer({
           const result = manager.setSettings(playerId, {
             mode: data.mode,
             roundSeconds: data.roundSeconds,
-            allowTapBark: data.allowTapBark
+            allowTapBark: data.allowTapBark,
+            seriesType: data.seriesType,
+            arenaTheme: data.arenaTheme
           });
           if (result.error) {
             send(ws, MSG.ERROR, { message: result.error });
@@ -212,11 +220,13 @@ export function createGameServer({
           break;
         }
         case MSG.REMATCH: {
-          const result = manager.rematch(playerId);
+          const result = manager.voteRematch(playerId);
           if (result.error) {
             send(ws, MSG.ERROR, { message: result.error });
           } else {
-            broadcastRoom(result.room, MSG.ROOM_STATE);
+            broadcastRoom(result.room, MSG.ROOM_STATE, {
+              notice: result.readyToLobby ? 'Rematch ready!' : 'Opponent wants a rematch!'
+            });
           }
           break;
         }
@@ -250,7 +260,11 @@ export function createGameServer({
 
           if (result.matchEnded) {
             broadcastRoom(result.room, MSG.MATCH_RESULT);
-          } else if (result.broadcastBark.isBarkBurst || result.broadcastBark.volume > 0.1) {
+          } else if (
+            result.roundEnded ||
+            result.broadcastBark.isBarkBurst ||
+            result.broadcastBark.volume > 0.1
+          ) {
             broadcastRoom(result.room, MSG.ROOM_STATE);
           }
           break;

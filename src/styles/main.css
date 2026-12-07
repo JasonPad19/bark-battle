@@ -1551,3 +1551,95 @@ body,
     margin-top: 3px;
   }
 }
+
+/* Latency pill & language button */
+.ping-pill {
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.ping-pill.good {
+  background: #dff7e6;
+  color: #145a32;
+}
+
+.ping-pill.warn {
+  background: #fff3d6;
+  color: #7d4e00;
+}
+
+.ping-pill.bad {
+  background: #ffe0e0;
+  color: #8b1e1e;
+}
+
+/* Best-of-3 round win pips */
+.round-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.round-pip {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  background: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.round-pip.won.left {
+  background: #ffb74d;
+}
+
+.round-pip.won.right {
+  background: #4fc3f7;
+}
+
+.series-pill {
+  margin-top: 2px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: #fff6dc;
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+/* Solo practice difficulty row */
+.solo-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin-top: 8px;
+  align-items: stretch;
+}
+
+.solo-diff-select {
+  min-width: 132px;
+}
+
+@media (max-width: 859px) {
+  .solo-row {
+    grid-template-columns: 1fr;
+  }
+
+  .top-utility-bar {
+    top: 6px;
+    right: 6px;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: 4px;
+    max-width: calc(100vw - 12px);
+  }
+
+  .top-utility-bar .utility-pill {
+    padding: 3px 6px;
+    font-size: 0.68rem;
+    white-space: nowrap;
+  }
+}
+

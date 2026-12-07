@@ -1,11 +1,13 @@
 export const MATCH_MODES = {
   BREED_TARGET: 'breed_target',
-  FREESTYLE: 'freestyle'
+  FREESTYLE: 'freestyle',
+  ROULETTE: 'roulette'
 };
 
 export const ROOM_STATES = {
   LOBBY: 'lobby',
   COUNTDOWN: 'countdown',
+  ROUND_OVER: 'round_over',
   FIGHTING: 'fighting',
   FINISHED: 'finished'
 };
@@ -13,6 +15,7 @@ export const ROOM_STATES = {
 export const DEFAULT_ROUND_SECONDS = 30;
 export const KO_BALANCE_THRESHOLD = 96; // P1 wins immediately at >=96, P2 at <=4
 export const COUNTDOWN_SECONDS = 3;
+export const ROUND_OVER_SECONDS = 3;
 export const FEVER_TIME_SECONDS = 10;
 export const FEVER_MULTIPLIER = 1.5;
 

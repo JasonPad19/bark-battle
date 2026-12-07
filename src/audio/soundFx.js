@@ -19,10 +19,15 @@ function saveAudioPrefs(prefs) {
   }
 }
 
-// Warm C-major pentatonic street-arcade groove
 const LOBBY_MELODY = [523.25, 0, 659.25, 587.33, 523.25, 0, 783.99, 659.25];
 const BATTLE_MELODY = [523.25, 659.25, 783.99, 659.25, 880.0, 783.99, 659.25, 587.33];
 const BASS_NOTES = [130.81, 130.81, 164.81, 196.0, 146.83, 146.83, 196.0, 164.81];
+
+function slotToPan(slot) {
+  if (slot === 0) return -0.55;
+  if (slot === 1) return 0.55;
+  return 0;
+}
 
 class SoundFx {
   constructor() {
@@ -34,7 +39,7 @@ class SoundFx {
     this.bgmEnabled = saved.bgmEnabled !== undefined ? Boolean(saved.bgmEnabled) : true;
     this.muted = false;
 
-    this.bgmMode = 'stopped'; // 'stopped' | 'lobby' | 'battle' | 'fever'
+    this.bgmMode = 'stopped';
     this.bgmTimer = null;
     this.bgmStep = 0;
   }
@@ -63,9 +68,16 @@ class SoundFx {
     return this.ctx;
   }
 
-  getOutputNode() {
+  getOutputNode(pan = 0) {
     this.ensureContext();
-    return this.masterGain || this.ctx?.destination;
+    const dest = this.masterGain || this.ctx?.destination;
+    if (!this.ctx || !dest || pan === 0 || typeof this.ctx.createStereoPanner !== 'function') {
+      return dest;
+    }
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, pan));
+    panner.connect(dest);
+    return panner;
   }
 
   setMasterVolume(vol) {
@@ -135,19 +147,18 @@ class SoundFx {
 
   scheduleBgmStep() {
     const ctx = this.ctx;
-    const out = this.getOutputNode();
+    const out = this.getOutputNode(0);
     if (!ctx || !out) return;
 
     const idx = this.bgmStep % 8;
     this.bgmStep++;
 
     const now = ctx.currentTime;
-    const pitchShift = this.bgmMode === 'fever' ? 1.122 : 1.0; // +2 semitones in Fever!
+    const pitchShift = this.bgmMode === 'fever' ? 1.122 : 1.0;
     const melody = this.bgmMode === 'lobby' ? LOBBY_MELODY : BATTLE_MELODY;
     const leadFreq = melody[idx] * pitchShift;
     const bassFreq = BASS_NOTES[idx] * pitchShift;
 
-    // Soft bass pulse
     if (idx % 2 === 0 || this.bgmMode !== 'lobby') {
       const bassOsc = ctx.createOscillator();
       const bassGain = ctx.createGain();
@@ -163,7 +174,6 @@ class SoundFx {
       bassOsc.stop(now + 0.21);
     }
 
-    // Playful plucked marimba melody
     if (leadFreq > 0) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -180,10 +190,10 @@ class SoundFx {
     }
   }
 
-  playTone(freq, duration = 0.14, type = 'triangle', gainPeak = 0.16, freqEnd = null) {
+  playTone(freq, duration = 0.14, type = 'triangle', gainPeak = 0.16, freqEnd = null, pan = 0) {
     if (this.muted || !this.sfxEnabled) return;
     const ctx = this.ensureContext();
-    const out = this.getOutputNode();
+    const out = this.getOutputNode(pan);
     if (!ctx || !out) return;
 
     const now = ctx.currentTime;
@@ -204,8 +214,8 @@ class SoundFx {
     osc.stop(now + duration + 0.02);
   }
 
-  playBarkPulse(ctx, startAt, { fStart, fPeak, fEnd, dur, filterHz, q = 3.5, rasp = 0 }) {
-    const out = this.getOutputNode();
+  playBarkPulse(ctx, startAt, { fStart, fPeak, fEnd, dur, filterHz, q = 3.5, rasp = 0, pan = 0 }) {
+    const out = this.getOutputNode(pan);
     if (!out) return;
     const osc = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
@@ -232,11 +242,12 @@ class SoundFx {
     osc.stop(startAt + dur + 0.03);
   }
 
-  playBreedSample(breedId) {
+  playBreedSample(breedId, slot = null) {
     if (this.muted || !this.sfxEnabled) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const t = ctx.currentTime + 0.02;
+    const pan = slotToPan(slot);
 
     switch (breedId) {
       case 'pomeranian':
@@ -247,7 +258,8 @@ class SoundFx {
             fEnd: 410,
             dur: 0.12,
             filterHz: 1650,
-            rasp: 0.2
+            rasp: 0.2,
+            pan
           });
         }
         break;
@@ -259,7 +271,8 @@ class SoundFx {
             fEnd: 540,
             dur: 0.09,
             filterHz: 2100,
-            rasp: 0.2
+            rasp: 0.2,
+            pan
           });
         }
         break;
@@ -272,7 +285,8 @@ class SoundFx {
             dur: 0.24,
             filterHz: 680,
             q: 2.4,
-            rasp: 0.8
+            rasp: 0.8,
+            pan
           });
         }
         break;
@@ -284,7 +298,8 @@ class SoundFx {
           dur: 0.52,
           filterHz: 1050,
           q: 3.0,
-          rasp: 0.15
+          rasp: 0.15,
+          pan
         });
         break;
       case 'beagle':
@@ -296,7 +311,8 @@ class SoundFx {
             dur: 0.25,
             filterHz: 1120,
             q: 3.8,
-            rasp: 0.25
+            rasp: 0.25,
+            pan
           });
         }
         break;
@@ -309,25 +325,53 @@ class SoundFx {
             fEnd: 300,
             dur: 0.17,
             filterHz: 1320,
-            rasp: 0.3
+            rasp: 0.3,
+            pan
           });
         }
         break;
     }
   }
 
+  playPcmClip(samples, sampleRate = 44100) {
+    if (!samples || !samples.length) return false;
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode(0);
+    if (!ctx || !out) return false;
+
+    // Normalize peak gently for clear playback
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) {
+      peak = Math.max(peak, Math.abs(samples[i]));
+    }
+    const scale = peak > 0.02 ? Math.min(3.5, 0.75 / peak) : 1;
+
+    const buffer = ctx.createBuffer(1, samples.length, sampleRate);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) {
+      channel[i] = Math.max(-1, Math.min(1, samples[i] * scale));
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(out);
+    src.start();
+    return true;
+  }
+
   playClick() {
     this.playTone(540, 0.05, 'triangle', 0.07, 680);
   }
 
-  playEmote(emoteId) {
+  playEmote(emoteId, slot = null) {
+    const pan = slotToPan(slot);
     if (emoteId === 'noway') {
-      this.playTone(340, 0.18, 'sawtooth', 0.11, 680);
+      this.playTone(340, 0.18, 'sawtooth', 0.11, 680, pan);
     } else if (emoteId === 'alpha' || emoteId === 'crown') {
-      this.playTone(520, 0.1, 'triangle', 0.12, 780);
-      setTimeout(() => this.playTone(780, 0.14, 'triangle', 0.12), 80);
+      this.playTone(520, 0.1, 'triangle', 0.12, 780, pan);
+      setTimeout(() => this.playTone(780, 0.14, 'triangle', 0.12, null, pan), 80);
     } else {
-      this.playTone(620, 0.09, 'sine', 0.11, 820);
+      this.playTone(620, 0.09, 'sine', 0.11, 820, pan);
     }
   }
 
@@ -350,9 +394,9 @@ class SoundFx {
     }
   }
 
-  playBarkImpact(similarity = 0.7) {
+  playBarkImpact(similarity = 0.7, slot = null) {
     const base = 180 + similarity * 240;
-    this.playTone(base, 0.09, 'sawtooth', 0.09, base * 0.55);
+    this.playTone(base, 0.09, 'sawtooth', 0.09, base * 0.55, slotToPan(slot));
   }
 
   playNearKoTick() {

@@ -67,9 +67,10 @@ export class GameClient {
       }
 
       clearInterval(this.pingTimer);
+      this.send(MSG.PING, { ts: Date.now() });
       this.pingTimer = setInterval(() => {
         this.send(MSG.PING, { ts: Date.now() });
-      }, 15000);
+      }, 8000);
     });
 
     ws.addEventListener('message', (evt) => {
@@ -83,6 +84,8 @@ export class GameClient {
         this.activeRoomCode = data.room?.code || null;
       } else if (data.type === MSG.ERROR && (data.rejoinFailed || data.roomClosed)) {
         this.activeRoomCode = null;
+      } else if (data.type === MSG.PONG && typeof data.ts === 'number') {
+        this.emit('latency', { rttMs: Math.max(1, Date.now() - data.ts) });
       }
       this.emit(data.type, data);
     });
@@ -139,8 +142,8 @@ export class GameClient {
     return this.send(MSG.UPDATE_PLAYER, { name, breedId, accessoryId });
   }
 
-  setSettings({ mode, roundSeconds, allowTapBark }) {
-    return this.send(MSG.SET_SETTINGS, { mode, roundSeconds, allowTapBark });
+  setSettings({ mode, roundSeconds, allowTapBark, seriesType, arenaTheme }) {
+    return this.send(MSG.SET_SETTINGS, { mode, roundSeconds, allowTapBark, seriesType, arenaTheme });
   }
 
   setReady(ready) {

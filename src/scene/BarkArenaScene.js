@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ARENAS } from '../../shared/arenas.js';
 import { createDogRig, disposeDogRig, getToonGradientMap, updateDogRig } from './DogFactory.js';
 import { BarkParticleSystem } from './ParticleSystem.js';
 
@@ -25,16 +26,16 @@ function createSignTexture(text, bgColor = '#7d4a31', textColor = '#f4e3c8') {
   return tex;
 }
 
-function createSkyGradientTexture() {
+function createSkyGradientTexture(stops = ARENAS.plaza.skyStops) {
   const canvas = document.createElement('canvas');
   canvas.width = 32;
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
   const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.0, '#8d5d47');
-  grad.addColorStop(0.45, '#bd8460');
-  grad.addColorStop(0.75, '#dfaa78');
-  grad.addColorStop(1.0, '#f3ca95');
+  grad.addColorStop(0.0, stops[0]);
+  grad.addColorStop(0.45, stops[1]);
+  grad.addColorStop(0.75, stops[2]);
+  grad.addColorStop(1.0, stops[3]);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 32, 256);
   const tex = new THREE.CanvasTexture(canvas);
@@ -48,7 +49,7 @@ function createPlazaGroundTexture() {
   canvas.height = 512;
   const ctx = canvas.getContext('2d');
 
-  ctx.fillStyle = '#9c6e4c';
+  ctx.fillStyle = '#c8b29b';
   ctx.fillRect(0, 0, 512, 512);
 
   for (let i = 0; i < 180; i++) {
@@ -56,11 +57,11 @@ function createPlazaGroundTexture() {
     const y = Math.random() * 512;
     const w = 14 + Math.random() * 34;
     const h = 8 + Math.random() * 18;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(130, 88, 58, 0.32)' : 'rgba(196, 150, 108, 0.22)';
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(90, 62, 42, 0.20)' : 'rgba(255, 242, 222, 0.18)';
     ctx.fillRect(x, y, w, h);
   }
 
-  ctx.strokeStyle = 'rgba(42, 24, 16, 0.25)';
+  ctx.strokeStyle = 'rgba(42, 24, 16, 0.22)';
   ctx.lineWidth = 2;
   for (let i = 0; i < 90; i++) {
     const x = Math.random() * 512;
@@ -96,6 +97,11 @@ export class BarkArenaScene {
     this.shakeIntensity = 0;
     this.reducedMotion = false;
     this.feverActive = false;
+    this.arenaTheme = 'plaza';
+    this.spotlightSlot = null;
+    this.camLookX = 0;
+    this.camZoomOffset = 0;
+    this.themeGroups = {};
     this.animFrame = null;
     this.pedestrians = [];
     this.dustMotes = null;
@@ -107,6 +113,7 @@ export class BarkArenaScene {
     this.scene = new THREE.Scene();
     this.normalFogColor = new THREE.Color('#c48b66');
     this.feverFogColor = new THREE.Color('#d6633e');
+    this.normalRimColor = new THREE.Color(ARENAS.plaza.rimColor);
     this.scene.background = new THREE.Color('#c8926d');
     this.scene.fog = new THREE.FogExp2('#c48b66', 0.022);
 
@@ -131,6 +138,8 @@ export class BarkArenaScene {
 
     this.setupLights();
     this.buildPlazaEnvironment();
+    this.buildThemeProps();
+    this.setArenaTheme('plaza');
     this.setDogBreed(0, 'pomeranian', 'none');
     this.setDogBreed(1, 'shiba', 'none');
     this.updateResponsiveFraming(width, height);
@@ -166,21 +175,22 @@ export class BarkArenaScene {
 
     // Warm Dusk Sky Dome
     const skyGeo = new THREE.SphereGeometry(52, 24, 16);
-    const skyMat = new THREE.MeshBasicMaterial({
+    this.skyMat = new THREE.MeshBasicMaterial({
       map: createSkyGradientTexture(),
       side: THREE.BackSide,
       fog: false
     });
-    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.skyDome = new THREE.Mesh(skyGeo, this.skyMat);
     this.scene.add(this.skyDome);
 
     // Ground plaza
     const groundGeo = new THREE.PlaneGeometry(46, 36);
-    const groundMat = new THREE.MeshToonMaterial({
+    this.groundMat = new THREE.MeshToonMaterial({
+      color: new THREE.Color('#c8926b'),
       map: createPlazaGroundTexture(),
       gradientMap: grad
     });
-    const ground = new THREE.Mesh(groundGeo, groundMat);
+    const ground = new THREE.Mesh(groundGeo, this.groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     this.scene.add(ground);
@@ -570,6 +580,114 @@ export class BarkArenaScene {
     this.particles.spawnEmoteBurst(slot, colorHex, rig.root.position.x);
   }
 
+  buildThemeProps() {
+    const grad = getToonGradientMap();
+
+    // 1. Night Izakaya hanging paper lanterns & glow
+    const izakaya = new THREE.Group();
+    const wireMat = new THREE.MeshBasicMaterial({ color: '#1e120f' });
+    const wire = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.03, 0.03), wireMat);
+    wire.position.set(0, 4.15, -3.5);
+    izakaya.add(wire);
+
+    const lanternMat = new THREE.MeshBasicMaterial({ color: '#ff5238' });
+    const capMat = new THREE.MeshBasicMaterial({ color: '#22140f' });
+    for (let i = -4; i <= 4; i++) {
+      const lx = i * 1.25;
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), lanternMat);
+      body.scale.set(0.95, 1.32, 0.95);
+      body.position.set(lx, 3.85, -3.5);
+      const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.07, 8), capMat);
+      topCap.position.set(lx, 4.12, -3.5);
+      const botCap = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.06, 8), capMat);
+      botCap.position.set(lx, 3.55, -3.5);
+      izakaya.add(body, topCap, botCap);
+    }
+    izakaya.visible = false;
+    this.scene.add(izakaya);
+    this.themeGroups.izakaya = izakaya;
+
+    // 2. Harbour Pier dock planks, water strip, buoy & lighthouse
+    const harbour = new THREE.Group();
+    const waterMat = new THREE.MeshBasicMaterial({ color: '#2e6f8c' });
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(46, 14), waterMat);
+    water.rotation.x = -Math.PI / 2;
+    water.position.set(0, 0.02, -9.8);
+    harbour.add(water);
+
+    const dockEdge = new THREE.Mesh(
+      new THREE.BoxGeometry(16, 0.18, 0.55),
+      new THREE.MeshToonMaterial({ color: '#6b4930', gradientMap: grad })
+    );
+    dockEdge.position.set(0, 0.09, -3.1);
+    addInkEdges(dockEdge);
+    harbour.add(dockEdge);
+
+    // Dock bollards
+    const bollardMat = new THREE.MeshToonMaterial({ color: '#42352f', gradientMap: grad });
+    for (const bx of [-4.6, -1.6, 1.6, 4.6]) {
+      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.55, 8), bollardMat);
+      b.position.set(bx, 0.28, -3.1);
+      addInkEdges(b);
+      harbour.add(b);
+    }
+
+    // Striped Lighthouse on right pier distance
+    const towerWhite = new THREE.MeshToonMaterial({ color: '#f5efe6', gradientMap: grad });
+    const towerRed = new THREE.MeshToonMaterial({ color: '#d94532', gradientMap: grad });
+    const lBase = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.65, 2.2, 10), towerWhite);
+    lBase.position.set(-4.2, 1.1, -6.5);
+    const lMid = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 1.5, 10), towerRed);
+    lMid.position.set(-4.2, 2.95, -6.5);
+    const lLight = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.32, 0.55, 8),
+      new THREE.MeshBasicMaterial({ color: '#fff1a8' })
+    );
+    lLight.position.set(-4.2, 3.95, -6.5);
+    harbour.add(lBase, lMid, lLight);
+
+    harbour.visible = false;
+    this.scene.add(harbour);
+    this.themeGroups.harbour = harbour;
+  }
+
+  setArenaTheme(themeId) {
+    const theme = ARENAS[themeId] || ARENAS.plaza;
+    if (this.arenaTheme === theme.id && this.themeGroups.izakaya) {
+      // Ensure visibility matches
+      this.themeGroups.izakaya.visible = theme.id === 'izakaya';
+      this.themeGroups.harbour.visible = theme.id === 'harbour';
+    }
+    this.arenaTheme = theme.id;
+
+    if (this.skyMat) {
+      const oldMap = this.skyMat.map;
+      this.skyMat.map = createSkyGradientTexture(theme.skyStops);
+      this.skyMat.needsUpdate = true;
+      oldMap?.dispose();
+    }
+    if (this.groundMat) {
+      this.groundMat.color.set(theme.groundColor);
+    }
+
+    this.normalFogColor.set(theme.fogColor);
+    this.feverFogColor.set(theme.feverFogColor);
+    this.normalRimColor.setHex(theme.rimColor);
+
+    this.scene.background.set(theme.fogColor);
+    if (!this.feverActive) {
+      this.scene.fog.color.copy(this.normalFogColor);
+      this.rimLight.color.copy(this.normalRimColor);
+    }
+
+    this.hemiLight.color.setHex(theme.hemiSky);
+    this.hemiLight.groundColor.setHex(theme.hemiGround);
+    this.sunLight.color.setHex(theme.sunColor);
+
+    if (this.themeGroups.izakaya) this.themeGroups.izakaya.visible = theme.id === 'izakaya';
+    if (this.themeGroups.harbour) this.themeGroups.harbour.visible = theme.id === 'harbour';
+  }
+
   setFeverMode(active) {
     this.feverActive = Boolean(active);
     for (const rig of this.dogs) {
@@ -581,7 +699,7 @@ export class BarkArenaScene {
       this.rimLight.intensity = 1.15;
     } else {
       this.scene.fog.color.copy(this.normalFogColor);
-      this.rimLight.color.setHex(0xffb578);
+      this.rimLight.color.copy(this.normalRimColor);
       this.rimLight.intensity = 0.58;
     }
   }
@@ -601,6 +719,7 @@ export class BarkArenaScene {
 
   setMatchOutcome(winnerSlot) {
     this.setFeverMode(false);
+    this.spotlightSlot = winnerSlot === 0 || winnerSlot === 1 ? winnerSlot : null;
     for (let i = 0; i < 2; i++) {
       if (!this.dogs[i]) continue;
       if (winnerSlot === -1 || winnerSlot === null) {
@@ -617,6 +736,7 @@ export class BarkArenaScene {
 
   resetToIdle() {
     this.setFeverMode(false);
+    this.spotlightSlot = null;
     for (const rig of this.dogs) {
       if (!rig) continue;
       rig.state.targetBark = 0;
@@ -657,17 +777,32 @@ export class BarkArenaScene {
 
     this.particles.update(dt);
 
+    const targetLookX =
+      this.spotlightSlot === 0
+        ? -this.dogXOffset * 0.35
+        : this.spotlightSlot === 1
+          ? this.dogXOffset * 0.35
+          : 0;
+    const targetZoom = this.spotlightSlot !== null ? -1.1 : 0;
+    const lerpRate = this.reducedMotion ? 1 : Math.min(1, dt * 4);
+    this.camLookX += (targetLookX - this.camLookX) * lerpRate;
+    this.camZoomOffset += (targetZoom - this.camZoomOffset) * lerpRate;
+
     if (!this.reducedMotion && this.shakeIntensity > 0.002) {
       this.camera.position.set(
-        this.baseCameraPos.x + (Math.random() - 0.5) * this.shakeIntensity,
+        this.baseCameraPos.x + this.camLookX * 0.6 + (Math.random() - 0.5) * this.shakeIntensity,
         this.baseCameraPos.y + (Math.random() - 0.5) * this.shakeIntensity,
-        this.baseCameraPos.z
+        this.baseCameraPos.z + this.camZoomOffset
       );
       this.shakeIntensity *= Math.max(0, 1 - dt * 10);
     } else {
-      this.camera.position.copy(this.baseCameraPos);
+      this.camera.position.set(
+        this.baseCameraPos.x + this.camLookX * 0.6,
+        this.baseCameraPos.y,
+        this.baseCameraPos.z + this.camZoomOffset
+      );
     }
-    this.camera.lookAt(0, 1.05, 0);
+    this.camera.lookAt(this.camLookX, 1.05, 0);
 
     this.renderer.render(this.scene, this.camera);
   }

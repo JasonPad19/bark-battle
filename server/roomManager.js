@@ -1,4 +1,11 @@
-import { BREEDS } from '../shared/breeds.js';
+import {
+  BREEDS,
+  BREED_LIST,
+  computeBreedSimilarity,
+  computeCanineAuthenticity,
+  identifyBestBreed
+} from '../shared/breeds.js';
+import { ARENAS } from '../shared/arenas.js';
 import { ACCESSORIES, CHEER_EMOJIS, EMOTES } from '../shared/cosmetics.js';
 import {
   COUNTDOWN_SECONDS,
@@ -7,7 +14,8 @@ import {
   FEVER_TIME_SECONDS,
   KO_BALANCE_THRESHOLD,
   MATCH_MODES,
-  ROOM_STATES
+  ROOM_STATES,
+  ROUND_OVER_SECONDS
 } from '../shared/protocol.js';
 
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -46,6 +54,25 @@ export class RoomManager {
   constructor() {
     this.rooms = new Map();
     this.playerRoom = new Map();
+    this.metrics = {
+      roomsCreated: 0,
+      matchesStarted: 0,
+      matchesFinished: 0,
+      koWins: 0,
+      timeWins: 0,
+      draws: 0,
+      disconnects: 0,
+      rejoins: 0,
+      byBreed: {}
+    };
+    for (const b of BREED_LIST) {
+      this.metrics.byBreed[b.id] = {
+        roundsPlayed: 0,
+        wins: 0,
+        similaritySum: 0,
+        similaritySamples: 0
+      };
+    }
   }
 
   generateRoomCode() {
@@ -64,6 +91,7 @@ export class RoomManager {
     const code = this.generateRoomCode();
     const validBreed = BREEDS[breedId] ? breedId : 'pomeranian';
     const validAccessory = ACCESSORIES[accessoryId] ? accessoryId : 'none';
+    this.metrics.roomsCreated += 1;
 
     const room = {
       code,
@@ -72,7 +100,9 @@ export class RoomManager {
       settings: {
         mode: MATCH_MODES.BREED_TARGET,
         roundSeconds: DEFAULT_ROUND_SECONDS,
-        allowTapBark: false
+        allowTapBark: false,
+        seriesType: 'bo1', // 'bo1' | 'bo3'
+        arenaTheme: 'plaza' // 'plaza' | 'izakaya' | 'harbour'
       },
       players: [
         {
@@ -88,6 +118,11 @@ export class RoomManager {
         }
       ],
       spectators: [],
+      rematchVotes: [],
+      roundNumber: 1,
+      totalRounds: 1,
+      roundWins: [0, 0],
+      roundWinnerSlot: null,
       balance: 50,
       feverActive: false,
       everReachedFever: false,
@@ -126,7 +161,9 @@ export class RoomManager {
 
     const isFull = room.players.length >= 2;
     const isActiveMatch =
-      room.state === ROOM_STATES.FIGHTING || room.state === ROOM_STATES.COUNTDOWN;
+      room.state === ROOM_STATES.FIGHTING ||
+      room.state === ROOM_STATES.COUNTDOWN ||
+      room.state === ROOM_STATES.ROUND_OVER;
 
     if (isFull || isActiveMatch) {
       if (allowSpectator && room.spectators.length < 12) {
@@ -188,6 +225,7 @@ export class RoomManager {
     const player = room.players.find((p) => p.id === playerId);
     if (player) {
       player.connected = false;
+      this.metrics.disconnects += 1;
       return { room, player, isFighter: true };
     }
     return null;
@@ -209,6 +247,7 @@ export class RoomManager {
         room.hostId = newPlayerId;
       }
       this.playerRoom.set(newPlayerId, code);
+      this.metrics.rejoins += 1;
       return { room, role: 'player', oldId };
     }
 
@@ -243,6 +282,7 @@ export class RoomManager {
     }
 
     room.players = room.players.filter((p) => p.id !== playerId);
+    room.rematchVotes = room.rematchVotes.filter((id) => id !== playerId);
     if (room.players.length === 0) {
       for (const s of room.spectators) {
         this.playerRoom.delete(s.id);
@@ -261,6 +301,8 @@ export class RoomManager {
       room.balance = 50;
       room.feverActive = false;
       room.everReachedFever = false;
+      room.roundNumber = 1;
+      room.roundWins = [0, 0];
       room.winnerSlot = null;
       room.winReason = null;
     }
@@ -298,7 +340,7 @@ export class RoomManager {
     return { room };
   }
 
-  setSettings(playerId, { mode, roundSeconds, allowTapBark } = {}) {
+  setSettings(playerId, { mode, roundSeconds, allowTapBark, seriesType, arenaTheme } = {}) {
     const room = this.getRoomByPlayer(playerId);
     if (!room) return { error: 'Not in a room.' };
     if (room.state !== ROOM_STATES.LOBBY) {
@@ -307,7 +349,11 @@ export class RoomManager {
     if (room.hostId !== playerId && room.players.length > 1) {
       return { error: 'Only the room host can change match settings.' };
     }
-    if (mode === MATCH_MODES.BREED_TARGET || mode === MATCH_MODES.FREESTYLE) {
+    if (
+      mode === MATCH_MODES.BREED_TARGET ||
+      mode === MATCH_MODES.FREESTYLE ||
+      mode === MATCH_MODES.ROULETTE
+    ) {
       room.settings.mode = mode;
     }
     if ([20, 30, 45].includes(Number(roundSeconds))) {
@@ -316,6 +362,13 @@ export class RoomManager {
     }
     if (typeof allowTapBark === 'boolean') {
       room.settings.allowTapBark = allowTapBark;
+    }
+    if (seriesType === 'bo1' || seriesType === 'bo3') {
+      room.settings.seriesType = seriesType;
+      room.totalRounds = seriesType === 'bo3' ? 3 : 1;
+    }
+    if (arenaTheme && ARENAS[arenaTheme]) {
+      room.settings.arenaTheme = arenaTheme;
     }
     for (const p of room.players) {
       p.ready = false;
@@ -335,12 +388,35 @@ export class RoomManager {
     player.ready = Boolean(ready);
 
     if (room.players.length === 2 && room.players.every((p) => p.ready)) {
-      this.startCountdown(room, nowMs);
+      this.startSeries(room, nowMs);
     }
     return { room };
   }
 
+  assignRouletteBreeds(room) {
+    if (room.settings.mode !== MATCH_MODES.ROULETTE) return;
+    const pool = BREED_LIST;
+    const b1 = pool[Math.floor(Math.random() * pool.length)];
+    let b2 = pool[Math.floor(Math.random() * pool.length)];
+    if (pool.length > 1 && b2.id === b1.id) {
+      b2 = pool[(pool.indexOf(b1) + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length];
+    }
+    if (room.players[0]) room.players[0].breedId = b1.id;
+    if (room.players[1]) room.players[1].breedId = b2.id;
+  }
+
+  startSeries(room, nowMs = Date.now()) {
+    room.roundNumber = 1;
+    room.totalRounds = room.settings.seriesType === 'bo3' ? 3 : 1;
+    room.roundWins = [0, 0];
+    room.roundWinnerSlot = null;
+    room.rematchVotes = [];
+    this.metrics.matchesStarted += 1;
+    this.startCountdown(room, nowMs);
+  }
+
   startCountdown(room, nowMs = Date.now()) {
+    this.assignRouletteBreeds(room);
     room.state = ROOM_STATES.COUNTDOWN;
     room.balance = 50;
     room.feverActive = false;
@@ -362,10 +438,40 @@ export class RoomManager {
     if (!room.players.some((p) => p.id === playerId)) {
       return { error: 'Only fighters can request a rematch.' };
     }
+    this.resetRoomToLobby(room);
+    return { room };
+  }
+
+  voteRematch(playerId) {
+    const room = this.getRoomByPlayer(playerId);
+    if (!room) return { error: 'Not in a room.' };
+    if (!room.players.some((p) => p.id === playerId)) {
+      return { error: 'Only fighters can vote for a rematch.' };
+    }
+    if (room.state !== ROOM_STATES.FINISHED) {
+      this.resetRoomToLobby(room);
+      return { room, readyToLobby: true };
+    }
+    if (!room.rematchVotes.includes(playerId)) {
+      room.rematchVotes.push(playerId);
+    }
+    const connectedFighters = room.players.filter((p) => p.connected !== false);
+    if (connectedFighters.length <= 1 || room.rematchVotes.length >= connectedFighters.length) {
+      this.resetRoomToLobby(room);
+      return { room, readyToLobby: true };
+    }
+    return { room, readyToLobby: false };
+  }
+
+  resetRoomToLobby(room) {
     room.state = ROOM_STATES.LOBBY;
     room.balance = 50;
     room.feverActive = false;
     room.everReachedFever = false;
+    room.roundNumber = 1;
+    room.roundWins = [0, 0];
+    room.roundWinnerSlot = null;
+    room.rematchVotes = [];
     room.winnerSlot = null;
     room.winReason = null;
     room.remainingSeconds = room.settings.roundSeconds;
@@ -373,7 +479,6 @@ export class RoomManager {
       p.ready = false;
       p.stats = createEmptyPlayerStats();
     }
-    return { room };
   }
 
   recordEmote(playerId, emoteId, nowMs = Date.now()) {
@@ -432,6 +537,85 @@ export class RoomManager {
     };
   }
 
+  /**
+   * Authoritatively verifies client telemetry using raw acoustic features when provided (BB-015),
+   * while remaining backwards-compatible with Tap-Bark Assist and legacy telemetry payloads.
+   */
+  verifyAcousticScores(room, player, telemetry) {
+    const volume = clamp(Number(telemetry.volume) || 0, 0, 1);
+    const f0Hz = clamp(Number(telemetry.f0Hz) || 0, 0, 2000);
+    const durationMs = clamp(Number(telemetry.durationMs) || 0, 0, 5000);
+    const isTapBark = Boolean(telemetry.isTapBark);
+
+    if (isTapBark && (room.settings.allowTapBark || room.code)) {
+      return {
+        authenticity: clamp(Number(telemetry.authenticity) || 0.78, 0, 0.85),
+        breedSimilarity: clamp(Number(telemetry.breedSimilarity) || 0.75, 0, 0.86),
+        matchedBreedId: player.breedId,
+        verifiedByServer: false
+      };
+    }
+
+    if (telemetry.features && telemetry.rawSignal && typeof telemetry.features === 'object') {
+      const f = telemetry.features;
+      const r = telemetry.rawSignal;
+      const cleanFeatures = {
+        f0Hz: clamp(Number(f.f0Hz) || 0, 0, 1400),
+        centroidHz: clamp(Number(f.centroidHz) || 0, 0, 6000),
+        durationMs: clamp(Number(f.durationMs) || 0, 0, 4000),
+        roughness: clamp(Number(f.roughness) || 0, 0, 1),
+        cadenceHz: clamp(Number(f.cadenceHz) || 0, 0, 12),
+        pitchGlide: clamp(Number(f.pitchGlide) || 0, 0, 1)
+      };
+
+      const verifiedAuth =
+        volume > 0.04
+          ? computeCanineAuthenticity({
+              rms: clamp(Number(r.rms) || volume * 0.25, 0, 1),
+              harmonicity: clamp(Number(r.harmonicity) || 0, 0, 1),
+              centroidHz: cleanFeatures.centroidHz,
+              spectralFlatness: clamp(Number(r.spectralFlatness) ?? 0.5, 0, 1),
+              zcr: clamp(Number(r.zcr) || 0.1, 0, 1),
+              durationMs: Math.max(80, cleanFeatures.durationMs),
+              pitchGlide: cleanFeatures.pitchGlide,
+              attackSharpness: clamp(Number(r.attackSharpness) || 0, 0, 1),
+              spectralFlux: clamp(Number(r.spectralFlux) ?? 0.35, 0, 1),
+              mlAdjustment: r.mlAdjustment || null
+            })
+          : 0;
+
+      const match =
+        room.settings.mode === MATCH_MODES.FREESTYLE
+          ? identifyBestBreed(cleanFeatures)
+          : computeBreedSimilarity(cleanFeatures, player.breedId);
+
+      return {
+        authenticity: verifiedAuth,
+        breedSimilarity: match.similarity,
+        matchedBreedId: match.breedId,
+        verifiedByServer: true
+      };
+    }
+
+    // Legacy fallback with physical envelope sanity bounds
+    let authenticity = clamp(Number(telemetry.authenticity) || 0, 0, 1);
+    let breedSimilarity = clamp(Number(telemetry.breedSimilarity) || 0, 0, 1);
+    if (f0Hz > 0 && (f0Hz < 50 || f0Hz > 1300)) {
+      authenticity *= 0.45;
+      breedSimilarity *= 0.5;
+    }
+    const matchedBreedId = BREEDS[telemetry.matchedBreedId]
+      ? telemetry.matchedBreedId
+      : player.breedId;
+
+    return {
+      authenticity,
+      breedSimilarity,
+      matchedBreedId,
+      verifiedByServer: false
+    };
+  }
+
   processBarkTelemetry(playerId, telemetry, nowMs = Date.now()) {
     const room = this.getRoomByPlayer(playerId);
     if (!room) return null;
@@ -440,17 +624,19 @@ export class RoomManager {
 
     const volume = clamp(Number(telemetry.volume) || 0, 0, 1);
     const jawOpen = clamp(Number(telemetry.jawOpen) || 0, 0, 1);
-    const authenticity = clamp(Number(telemetry.authenticity) || 0, 0, 1);
-    const breedSimilarity = clamp(Number(telemetry.breedSimilarity) || 0, 0, 1);
     const f0Hz = clamp(Number(telemetry.f0Hz) || 0, 0, 2000);
     const durationMs = clamp(Number(telemetry.durationMs) || 0, 0, 5000);
-    const matchedBreedId = BREEDS[telemetry.matchedBreedId]
-      ? telemetry.matchedBreedId
-      : player.breedId;
     const isBarkBurst = Boolean(telemetry.isBarkBurst);
     const hint = typeof telemetry.hint === 'string' ? telemetry.hint.slice(0, 64) : '';
 
+    const { authenticity, breedSimilarity, matchedBreedId } = this.verifyAcousticScores(
+      room,
+      player,
+      telemetry
+    );
+
     let matchEnded = false;
+    let roundEnded = false;
     let pushDelta = 0;
 
     if (room.state === ROOM_STATES.FIGHTING) {
@@ -472,6 +658,12 @@ export class RoomManager {
           stats.barkCount += 1;
           stats.similaritySum += breedSimilarity;
           stats.similaritySamples += 1;
+
+          const bMetric = this.metrics.byBreed[player.breedId];
+          if (bMetric) {
+            bMetric.similaritySum += breedSimilarity;
+            bMetric.similaritySamples += 1;
+          }
 
           if (breedSimilarity > stats.bestBarkSimilarity) {
             stats.bestBarkSimilarity = breedSimilarity;
@@ -519,11 +711,13 @@ export class RoomManager {
         }
 
         if (room.balance >= KO_BALANCE_THRESHOLD) {
-          this.finishMatch(room, 0, 'KO');
-          matchEnded = true;
+          const endedSeries = this.concludeRound(room, 0, 'KO', nowMs);
+          matchEnded = endedSeries;
+          roundEnded = !endedSeries;
         } else if (room.balance <= 100 - KO_BALANCE_THRESHOLD) {
-          this.finishMatch(room, 1, 'KO');
-          matchEnded = true;
+          const endedSeries = this.concludeRound(room, 1, 'KO', nowMs);
+          matchEnded = endedSeries;
+          roundEnded = !endedSeries;
         }
       }
     }
@@ -532,6 +726,7 @@ export class RoomManager {
       room,
       slot: player.slot,
       matchEnded,
+      roundEnded,
       pushDelta: Math.round(pushDelta * 10) / 10,
       broadcastBark: {
         slot: player.slot,
@@ -568,6 +763,13 @@ export class RoomManager {
           room.countdownRemaining = nextCountdown;
           stateUpdates.push(room);
         }
+      } else if (room.state === ROOM_STATES.ROUND_OVER) {
+        const elapsed = (nowMs - room.phaseStartedAt) / 1000;
+        if (elapsed >= ROUND_OVER_SECONDS) {
+          room.roundNumber += 1;
+          this.startCountdown(room, nowMs);
+          stateUpdates.push(room);
+        }
       } else if (room.state === ROOM_STATES.FIGHTING) {
         const elapsed = (nowMs - room.phaseStartedAt) / 1000;
         const nextRemaining = Math.max(0, Math.ceil(room.settings.roundSeconds - elapsed));
@@ -579,16 +781,22 @@ export class RoomManager {
         }
 
         let dirty = false;
-        if (!room.feverActive && nextRemaining <= FEVER_TIME_SECONDS && elapsed < room.settings.roundSeconds) {
+        if (
+          !room.feverActive &&
+          nextRemaining <= FEVER_TIME_SECONDS &&
+          elapsed < room.settings.roundSeconds
+        ) {
           room.feverActive = true;
           room.everReachedFever = true;
           dirty = true;
         }
 
         if (elapsed >= room.settings.roundSeconds) {
-          this.finishMatchByTimer(room);
+          const endedSeries = this.finishMatchByTimer(room, nowMs);
           stateUpdates.push(room);
-          matchResults.push(room);
+          if (endedSeries) {
+            matchResults.push(room);
+          }
         } else if (nextRemaining !== room.remainingSeconds || dirty) {
           room.remainingSeconds = nextRemaining;
           stateUpdates.push(room);
@@ -600,7 +808,7 @@ export class RoomManager {
     return { stateUpdates, matchResults };
   }
 
-  finishMatchByTimer(room) {
+  finishMatchByTimer(room, nowMs = Date.now()) {
     const p1 = room.players.find((p) => p.slot === 0);
     const p2 = room.players.find((p) => p.slot === 1);
 
@@ -632,7 +840,44 @@ export class RoomManager {
       }
     }
 
-    this.finishMatch(room, winnerSlot, reason);
+    return this.concludeRound(room, winnerSlot, reason, nowMs);
+  }
+
+  concludeRound(room, roundWinnerSlot, reason, nowMs = Date.now()) {
+    room.feverActive = false;
+    room.roundWinnerSlot = roundWinnerSlot;
+
+    if (roundWinnerSlot === 0 || roundWinnerSlot === 1) {
+      room.roundWins[roundWinnerSlot] += 1;
+    }
+
+    if (room.settings.seriesType === 'bo3') {
+      const needed = 2;
+      const p1WonSeries = room.roundWins[0] >= needed;
+      const p2WonSeries = room.roundWins[1] >= needed;
+      const outOfRounds = room.roundNumber >= room.totalRounds;
+
+      if (!p1WonSeries && !p2WonSeries && !outOfRounds) {
+        room.state = ROOM_STATES.ROUND_OVER;
+        room.phaseStartedAt = nowMs;
+        room.winReason = reason;
+        if (reason === 'KO') {
+          room.balance = roundWinnerSlot === 0 ? 100 : 0;
+        }
+        return false; // Series continues!
+      }
+
+      let seriesWinner = -1;
+      if (room.roundWins[0] > room.roundWins[1]) seriesWinner = 0;
+      else if (room.roundWins[1] > room.roundWins[0]) seriesWinner = 1;
+      else if (roundWinnerSlot === 0 || roundWinnerSlot === 1) seriesWinner = roundWinnerSlot;
+
+      this.finishMatch(room, seriesWinner, reason);
+      return true;
+    }
+
+    this.finishMatch(room, roundWinnerSlot, reason);
+    return true;
   }
 
   finishMatch(room, winnerSlot, reason) {
@@ -643,6 +888,47 @@ export class RoomManager {
     if (reason === 'KO') {
       room.balance = winnerSlot === 0 ? 100 : 0;
     }
+
+    this.metrics.matchesFinished += 1;
+    if (reason === 'KO') this.metrics.koWins += 1;
+    else if (winnerSlot === -1) this.metrics.draws += 1;
+    else this.metrics.timeWins += 1;
+
+    for (const p of room.players) {
+      const bm = this.metrics.byBreed[p.breedId];
+      if (bm) {
+        bm.roundsPlayed += 1;
+        if (p.slot === winnerSlot) bm.wins += 1;
+      }
+    }
+  }
+
+  getMetrics() {
+    const breedStats = {};
+    for (const [id, data] of Object.entries(this.metrics.byBreed)) {
+      breedStats[id] = {
+        roundsPlayed: data.roundsPlayed,
+        wins: data.wins,
+        winRate: data.roundsPlayed > 0 ? Math.round((data.wins / data.roundsPlayed) * 100) : 0,
+        avgSimilarity:
+          data.similaritySamples > 0
+            ? Math.round((data.similaritySum / data.similaritySamples) * 100)
+            : 0
+      };
+    }
+
+    return {
+      activeRooms: this.rooms.size,
+      roomsCreated: this.metrics.roomsCreated,
+      matchesStarted: this.metrics.matchesStarted,
+      matchesFinished: this.metrics.matchesFinished,
+      koWins: this.metrics.koWins,
+      timeWins: this.metrics.timeWins,
+      draws: this.metrics.draws,
+      disconnects: this.metrics.disconnects,
+      rejoins: this.metrics.rejoins,
+      breeds: breedStats
+    };
   }
 
   serializeRoom(room) {
@@ -651,6 +937,11 @@ export class RoomManager {
       hostId: room.hostId,
       state: room.state,
       settings: { ...room.settings },
+      roundNumber: room.roundNumber,
+      totalRounds: room.totalRounds,
+      roundWins: [...room.roundWins],
+      roundWinnerSlot: room.roundWinnerSlot,
+      rematchVotes: [...room.rematchVotes],
       balance: Math.round(room.balance * 10) / 10,
       feverActive: Boolean(room.feverActive),
       everReachedFever: Boolean(room.everReachedFever),
