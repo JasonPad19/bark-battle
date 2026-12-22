@@ -64,42 +64,10 @@ export const TRANSLATIONS = {
     copyBrag: '📋 复制战绩炫耀卡',
     barkNow: '开叫！',
     feverBanner: '狂热时间！1.5倍推条威力！'
-  },
-  ja: {
-    langLabel: '日本語',
-    subtitle: 'オンライン3D犬鳴きバトル — リアルな鳴き声で広場を制覇！',
-    onboard1: '犬種と帽子を選択',
-    onboard2: 'お手本を聴いてテスト',
-    onboard3: '残り10秒は1.5倍フィーバー！',
-    fighterName: 'プレイヤー名',
-    dogGear: 'アクセサリー',
-    chooseBreed: '犬種を選ぶ',
-    hearBark: '🔊 お手本',
-    micTitle: 'マイク＆鳴き声チェック',
-    enableMic: '🎙 マイクON',
-    micReady: '🎙 マイク準備完了',
-    micPrompt: 'マイクをONにして犬種への一致度をチェックしよう！',
-    createRoom: '対戦ルームを作成',
-    orJoin: 'コードで参加 / 観戦する',
-    joinBtn: '参加',
-    soloBtn: '🤖 AI犬とソロ練習',
-    scoring: 'ルール:',
-    round: '時間:',
-    series: '形式:',
-    stage: '会場:',
-    tapBark: 'タップ代鳴',
-    readyBtn: '鳴く準備OK！',
-    cancelReady: '準備解除',
-    leaveBtn: '🚪 退出',
-    rematchBtn: '同じ部屋で再戦',
-    replayBestBark: '🔊 ベストボイス再生',
-    copyBrag: '📋 戦績カードをコピー',
-    barkNow: '吠えろ！',
-    feverBanner: 'フィーバータイム！1.5倍パワー！'
   }
 };
 
-export const LANG_ORDER = ['en', 'zh', 'ja'];
+export const LANG_ORDER = ['en', 'zh'];
 
 export function loadLang() {
   try {

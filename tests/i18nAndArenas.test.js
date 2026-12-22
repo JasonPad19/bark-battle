@@ -14,8 +14,8 @@ describe('Arenas & Multi-Language Translations (BB-017, BB-018)', () => {
     }
   });
 
-  it('provides complete EN, ZH, and JA translations for all UI keys', () => {
-    expect(LANG_ORDER).toEqual(['en', 'zh', 'ja']);
+  it('provides complete EN and 中文 translations for all UI keys', () => {
+    expect(LANG_ORDER).toEqual(['en', 'zh']);
     const enKeys = Object.keys(TRANSLATIONS.en);
     for (const lang of LANG_ORDER) {
       for (const key of enKeys) {

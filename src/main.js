@@ -186,7 +186,7 @@ function renderBreedAndAccessoryPickers() {
     btn.className = `breed-card-btn ${breed.id === appState.selectedBreedId ? 'selected' : ''}`;
     btn.innerHTML = `
       <span class="breed-card-name">${escapeHtml(breed.name)}</span>
-      <span class="breed-card-sub">${escapeHtml(breed.jpName)} · ${escapeHtml(breed.cnName)}</span>
+      <span class="breed-card-sub">${escapeHtml(breed.cnName)}</span>
     `;
     btn.addEventListener('click', () => {
       soundFx.playClick();
