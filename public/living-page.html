@@ -1,0 +1,1294 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>对话活页 (Living Page) — 划选与对话即改体验原型</title>
+    <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+    <style>
+      :root {
+        --background: #f7f3ec;
+        --content: #fbf9f5;
+        --card: #ffffff;
+        --card-border: #e5dccf;
+        --border: #d9cebe;
+        --foreground: #231f1a;
+        --muted-foreground: #665d52;
+        --placeholder: #8f8476;
+        --primary: #c95f2e;
+        --primary-foreground: #ffffff;
+        --secondary: #efe7db;
+        --secondary-foreground: #3a3025;
+        --accent: #2c7a7b;
+        --warning: #d97706;
+        --success: #15803d;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --background: #1b1815;
+          --content: #221e1a;
+          --card: #27221e;
+          --card-border: #3a332c;
+          --border: #463d34;
+          --foreground: #f5efe7;
+          --muted-foreground: #b8ac9e;
+          --placeholder: #8b8073;
+          --primary: #e07a47;
+          --primary-foreground: #1b130e;
+          --secondary: #342d26;
+          --secondary-foreground: #f0e8dc;
+          --accent: #4fd1c5;
+          --warning: #f59e0b;
+          --success: #4ade80;
+        }
+      }
+    </style>
+    <style>
+      /* Fallback layout rules + subtle animations (using injected semantic tokens) */
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+        line-height: 1.65;
+        overflow-x: hidden;
+      }
+      .living-canvas.big-font {
+        font-size: 1.22rem;
+      }
+      .living-canvas.big-font .block-title-text {
+        font-size: 2.35rem;
+      }
+      .living-canvas.big-font .block-subtitle-text {
+        font-size: 1.32rem;
+      }
+      .living-canvas.big-font .block-body-text {
+        font-size: 1.22rem;
+      }
+      .editable-block {
+        position: relative;
+        cursor: pointer;
+        transition: box-shadow 180ms ease, transform 180ms ease, background-color 220ms ease, border-color 180ms ease;
+      }
+      .editable-block:hover {
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent);
+      }
+      .editable-block.selected-block {
+        box-shadow: 0 0 0 3px var(--primary), 0 8px 24px -10px color-mix(in srgb, var(--primary) 35%, transparent);
+      }
+      .editable-block .block-hint {
+        opacity: 0;
+        transition: opacity 150ms ease;
+      }
+      .editable-block:hover .block-hint,
+      .editable-block.selected-block .block-hint,
+      .editable-block:focus-within .block-hint {
+        opacity: 1;
+      }
+      @keyframes diffFlash {
+        0% {
+          background-color: color-mix(in srgb, var(--warning) 35%, transparent);
+          box-shadow: 0 0 0 3px var(--warning);
+        }
+        100% {
+          background-color: transparent;
+          box-shadow: 0 0 0 0 transparent;
+        }
+      }
+      .diff-flash {
+        animation: diffFlash 1.8s ease-out 1;
+      }
+      mark.inline-highlight {
+        background-color: color-mix(in srgb, var(--warning) 40%, transparent);
+        color: inherit;
+        padding: 1px 4px;
+        border-radius: 6px;
+      }
+      .theme-sea {
+        border-top: 6px solid var(--accent);
+      }
+      .theme-warm {
+        border-top: 6px solid var(--primary);
+      }
+      .tap-target {
+        min-height: 44px;
+      }
+      @media (max-width: 639px) {
+        .editable-block .block-hint {
+          opacity: 0.85;
+        }
+      }
+    </style>
+  </head>
+  <body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+    <!-- Persistent Top Utility Header (Calm, Zero Save/Publish Buttons) -->
+    <header class="sticky top-0 z-30 bg-[var(--card)] border-b border-[var(--border)] px-3 sm:px-6 py-2.5">
+      <div class="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2">
+        <!-- Mode Switcher -->
+        <div class="flex items-center gap-1.5 bg-[var(--secondary)] p-1 rounded-xl" role="tablist" aria-label="体验模式切换">
+          <button
+            id="tab-living"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            class="tap-target px-3 py-1.5 rounded-lg text-sm font-semibold transition bg-[var(--primary)] text-[var(--primary-foreground)] whitespace-nowrap"
+          >
+            ✨ 对话活页
+          </button>
+          <button
+            id="tab-workbench"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            class="tap-target px-3 py-1.5 rounded-lg text-sm font-medium transition text-[var(--secondary-foreground)] hover:opacity-80 whitespace-nowrap"
+          >
+            🧱 传统工作台对比
+          </button>
+        </div>
+
+        <!-- Calm Status & All-Ages Action Bar -->
+        <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <span
+            id="status-pill"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs sm:text-sm font-medium border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] whitespace-nowrap"
+            aria-live="polite"
+          >
+            <span>✅</span>
+            <span id="status-text">已自动生效</span>
+          </span>
+
+          <button
+            id="btn-ai-settings"
+            type="button"
+            class="tap-target inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-medium border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90 transition whitespace-nowrap"
+            title="查看或配置原生 AI 助手"
+          >
+            <span id="ai-engine-label">⚡ 本地演示引擎（接入 AI）</span>
+          </button>
+
+          <button
+            id="btn-undo"
+            type="button"
+            disabled
+            class="tap-target inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-sm font-medium border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] disabled:opacity-40 disabled:cursor-not-allowed hover:bg-[var(--secondary)] transition whitespace-nowrap"
+            title="撤销上一次修改"
+          >
+            ↩️ <span>撤销</span><span id="undo-count" class="tabular-nums text-xs"></span>
+          </button>
+
+          <button
+            id="btn-history"
+            type="button"
+            class="tap-target inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-sm font-medium border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)] transition whitespace-nowrap"
+          >
+            🕒 <span class="hidden sm:inline">修改记录</span><span class="sm:hidden">记录</span>
+          </button>
+
+          <button
+            id="btn-big-font"
+            type="button"
+            aria-pressed="false"
+            class="tap-target inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-sm font-medium border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)] transition whitespace-nowrap"
+          >
+            🔍 <span>大字模式</span>
+          </button>
+
+          <button
+            id="btn-read-aloud"
+            type="button"
+            aria-pressed="false"
+            class="tap-target inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-sm font-medium border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)] transition whitespace-nowrap"
+          >
+            🔊 <span id="read-aloud-label">朗读</span>
+          </button>
+
+          <button
+            id="btn-share"
+            type="button"
+            class="tap-target inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl text-sm font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition whitespace-nowrap"
+          >
+            📤 <span>分享给朋友</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="max-w-5xl mx-auto px-3 sm:px-6 pt-4 pb-36">
+      <!-- Friendly Onboarding Guidance Strip (No Jargon) -->
+      <div id="living-guide" class="mb-4 rounded-2xl border border-[var(--border)] bg-[var(--card)] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--foreground)]">
+          <span class="font-semibold text-[var(--primary)]">💡 怎么改这页内容？</span>
+          <span>① <strong>点一下</strong>任意卡片，或<strong>划选</strong>一句话</span>
+          <span>② 说一句想怎么改（或点快捷按钮）</span>
+          <span>③ 改完<strong>自动生效</strong>，随时可点「撤销」</span>
+        </div>
+      </div>
+
+      <!-- Inline Update Confirmation Toast -->
+      <div
+        id="confirm-banner"
+        class="hidden mb-4 rounded-2xl border border-[var(--border)] bg-[var(--card)] shadow-sm px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="text-sm sm:text-base font-medium text-[var(--foreground)] min-w-0">
+          <span id="confirm-text">✅ 已自动更新</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            id="btn-keep-edit"
+            type="button"
+            class="tap-target px-3.5 py-1.5 rounded-xl text-sm font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 whitespace-nowrap"
+          >
+            👍 保留
+          </button>
+          <button
+            id="btn-revert-edit"
+            type="button"
+            class="tap-target px-3.5 py-1.5 rounded-xl text-sm font-medium border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90 whitespace-nowrap"
+          >
+            ↩️ 恢复原样
+          </button>
+        </div>
+      </div>
+
+      <!-- Share Toast -->
+      <div
+        id="share-banner"
+        class="hidden mb-4 rounded-2xl border border-[var(--border)] bg-[var(--card)] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm"
+        role="status"
+      >
+        <span>📤 <strong>链接已准备好！</strong>无需点击“发布”，朋友们打开看到的永远是最新这一版。</span>
+        <button id="btn-close-share" type="button" class="tap-target px-3 py-1 rounded-lg border border-[var(--border)] text-sm">知道了</button>
+      </div>
+
+      <!-- ==================== VIEW 1: LIVING PAGE ==================== -->
+      <section id="view-living" class="living-canvas theme-warm rounded-3xl border border-[var(--border)] bg-[var(--card)] p-5 sm:p-8 shadow-sm space-y-6">
+        <!-- Hero Title Block -->
+        <div class="space-y-2 pb-4 border-b border-[var(--card-border)]">
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs sm:text-sm font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)]">
+            <span>☕</span>
+            <span id="theme-badge-label">暖阳社区活页 · 实时同步</span>
+          </div>
+
+          <div
+            data-block-id="title"
+            data-block-label="活动标题"
+            tabindex="0"
+            class="editable-block rounded-2xl p-2 -mx-2"
+          >
+            <h1 id="content-title" class="block-title-text text-2xl sm:text-4xl font-bold tracking-tight text-[var(--foreground)]">
+              周末海湾邻里茶话会
+            </h1>
+            <span class="block-hint inline-block mt-1 text-xs font-medium text-[var(--primary)]">
+              ✏️ 点这里或划选文字，就能改标题
+            </span>
+          </div>
+
+          <div
+            data-block-id="subtitle"
+            data-block-label="副标题"
+            tabindex="0"
+            class="editable-block rounded-2xl p-2 -mx-2"
+          >
+            <p id="content-subtitle" class="block-subtitle-text text-base sm:text-lg text-[var(--muted-foreground)]">
+              带上家人和毛孩子，一起吹海风、喝热茶、聊家常
+            </p>
+            <span class="block-hint inline-block mt-1 text-xs font-medium text-[var(--primary)]">
+              ✏️ 点这里或划选文字就能改
+            </span>
+          </div>
+        </div>
+
+        <!-- Time & Location Grid -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div
+            data-block-id="time"
+            data-block-label="时间安排"
+            tabindex="0"
+            class="editable-block rounded-2xl border border-[var(--card-border)] bg-[var(--background)] p-4 sm:p-5"
+          >
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <span class="text-sm font-semibold text-[var(--muted-foreground)]">🗓 时间安排</span>
+              <span class="block-hint text-xs font-medium text-[var(--primary)]">点我改时间</span>
+            </div>
+            <p id="content-time" class="block-body-text text-lg sm:text-xl font-bold text-[var(--foreground)]">
+              本周六 下午 2:00 – 4:30
+            </p>
+          </div>
+
+          <div
+            data-block-id="location"
+            data-block-label="活动地点"
+            tabindex="0"
+            class="editable-block rounded-2xl border border-[var(--card-border)] bg-[var(--background)] p-4 sm:p-5"
+          >
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <span class="text-sm font-semibold text-[var(--muted-foreground)]">📍 活动地点</span>
+              <span class="block-hint text-xs font-medium text-[var(--primary)]">点我改地点</span>
+            </div>
+            <p id="content-location" class="block-body-text text-lg sm:text-xl font-bold text-[var(--foreground)]">
+              海湾社区公园 · 东侧阳光草坪凉亭
+            </p>
+          </div>
+        </div>
+
+        <!-- Intro Narrative Block -->
+        <div
+          data-block-id="intro"
+          data-block-label="活动介绍"
+          tabindex="0"
+          class="editable-block rounded-2xl border border-[var(--card-border)] bg-[var(--background)] p-4 sm:p-6"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <span class="text-sm font-semibold text-[var(--muted-foreground)]">💬 邀请说明（试试用鼠标划选其中几个字）</span>
+            <span class="block-hint text-xs font-medium text-[var(--primary)]">划选文字或点整块</span>
+          </div>
+          <p id="content-intro" class="block-body-text text-base sm:text-lg text-[var(--foreground)] leading-relaxed">
+            老邻居、新朋友都欢迎！现场准备了现泡花茶、手工绿豆糕和舒适折叠椅，不用拘束，随时来坐坐聊聊。
+          </p>
+        </div>
+
+        <!-- Friendly Tips List Block -->
+        <div
+          data-block-id="tips"
+          data-block-label="温馨提醒"
+          tabindex="0"
+          class="editable-block rounded-2xl border border-[var(--card-border)] bg-[var(--background)] p-4 sm:p-6"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <span class="text-sm font-semibold text-[var(--muted-foreground)]">🌿 温馨提醒</span>
+            <span class="block-hint text-xs font-medium text-[var(--primary)]">点我增删提醒</span>
+          </div>
+          <ul id="content-tips" class="block-body-text space-y-2.5 text-base sm:text-lg text-[var(--foreground)] list-disc pl-5"></ul>
+        </div>
+
+        <!-- RSVP Card -->
+        <div
+          data-block-id="rsvp"
+          data-block-label="参加方式"
+          tabindex="0"
+          class="editable-block rounded-2xl border border-[var(--border)] bg-[var(--secondary)] p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div class="min-w-0">
+            <div class="text-sm font-semibold text-[var(--secondary-foreground)] opacity-80 mb-1">🙋 怎么参加？</div>
+            <p id="content-rsvp" class="block-body-text text-base sm:text-lg font-medium text-[var(--secondary-foreground)]">
+              点一下告诉大家你会来，或者直接微信群里回一声「来」就行
+            </p>
+          </div>
+          <button
+            id="btn-rsvp-demo"
+            type="button"
+            class="tap-target shrink-0 px-5 py-2.5 rounded-xl text-base font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition whitespace-nowrap"
+          >
+            🙋 我会去 (<span id="rsvp-count" class="tabular-nums">12</span>人)
+          </button>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: TRADITIONAL WORKBENCH COMPARE ==================== -->
+      <section id="view-workbench" class="hidden rounded-3xl border border-[var(--border)] bg-[var(--card)] p-4 sm:p-6 space-y-4">
+        <div class="rounded-2xl border border-[var(--warning)] bg-[var(--background)] p-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="text-sm sm:text-base">
+            <strong class="text-[var(--foreground)]">⚠️ 这就是为什么长辈和非技术用户讨厌「传统工作台」：</strong>
+            <span class="text-[var(--muted-foreground)]">到处是看不懂的术语、草稿/发布/更新割裂的状态机，改一个字要找 5 个地方。</span>
+          </div>
+          <button
+            id="btn-back-living"
+            type="button"
+            class="tap-target px-4 py-2 rounded-xl text-sm font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] whitespace-nowrap"
+          >
+            ✨ 回到轻松的对话活页
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-4 border border-[var(--border)] rounded-2xl p-3 bg-[var(--background)]">
+          <!-- Cluttered Left Nav Tree -->
+          <div class="md:col-span-1 border-b md:border-b-0 md:border-r border-[var(--border)] pb-3 md:pb-0 md:pr-3 space-y-2 text-xs text-[var(--muted-foreground)]">
+            <div class="font-bold text-[var(--foreground)] text-sm mb-2">CMS 管理后台 v3.4</div>
+            <div class="px-2 py-1.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">▸ 内容节点 / 活动页</div>
+            <div class="px-2 py-1">▸ 元数据 Schema 配置</div>
+            <div class="px-2 py-1">▸ 草稿箱 (3 未发布)</div>
+            <div class="px-2 py-1">▸ 审核流与权限矩阵</div>
+            <div class="px-2 py-1">▸ CDN 缓存刷新</div>
+            <div class="px-2 py-1">▸ Webhook 发布日志</div>
+            <div class="mt-3 p-2 rounded border border-dashed border-[var(--warning)] text-[var(--foreground)]">
+              ❌ <strong>痛点 1：</strong>用户只想改个时间，却被迫理解“节点/元数据/缓存”。
+            </div>
+          </div>
+
+          <!-- Dense Form Area -->
+          <div class="md:col-span-3 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+              <div class="flex items-center gap-2 text-xs">
+                <span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">状态：未发布草稿</span>
+                <span class="text-[var(--muted-foreground)]">最后同步：2小时前</span>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <span class="px-2.5 py-1 rounded border border-[var(--border)] text-xs">保存草稿</span>
+                <span class="px-2.5 py-1 rounded border border-[var(--border)] text-xs">预览</span>
+                <span class="px-2.5 py-1 rounded border border-[var(--border)] text-xs">提交审核</span>
+                <span class="px-2.5 py-1 rounded border border-[var(--border)] text-xs font-semibold">发布</span>
+                <span class="px-2.5 py-1 rounded border border-[var(--border)] text-xs">更新缓存</span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label class="block space-y-1">
+                <span class="text-[var(--muted-foreground)]">event_title (必填)</span>
+                <input type="text" readonly value="周末海湾邻里茶话会" class="w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]" />
+              </label>
+              <label class="block space-y-1">
+                <span class="text-[var(--muted-foreground)]">display_time_range_str</span>
+                <input type="text" readonly value="本周六 下午 2:00 – 4:30" class="w-full px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]" />
+              </label>
+            </div>
+
+            <label class="block space-y-1 text-xs">
+              <span class="text-[var(--muted-foreground)]">body_markdown (不支持所见即所得，改完须点“预览”检查)</span>
+              <textarea readonly rows="4" class="w-full px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] font-mono">## 邀请说明&#10;老邻居、新朋友都欢迎！现场准备了现泡花茶、手工绿豆糕和舒适折叠椅...&#10;&#10;- 建议穿舒服的平底鞋&#10;- 欢迎带上自家小狗</textarea>
+            </label>
+
+            <div class="p-2.5 rounded border border-dashed border-[var(--warning)] text-xs text-[var(--foreground)]">
+              ❌ <strong>痛点 2：</strong>“保存草稿 / 预览 / 提交审核 / 发布 / 更新缓存”五个按钮让人害怕点错、忘记发布，或者根本找不到对应字段。
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- History Drawer (Slide-over right panel) -->
+    <aside
+      id="history-drawer"
+      class="hidden fixed top-0 right-0 bottom-0 z-50 w-full max-w-sm bg-[var(--card)] border-l border-[var(--border)] shadow-xl p-5 flex flex-col gap-4"
+      aria-label="修改记录"
+    >
+      <div class="flex items-center justify-between pb-3 border-b border-[var(--border)]">
+        <h2 class="text-lg font-bold text-[var(--foreground)]">🕒 修改记录</h2>
+        <button id="btn-close-history" type="button" class="tap-target px-3 py-1 rounded-xl border border-[var(--border)] text-sm font-medium">
+          关闭
+        </button>
+      </div>
+      <p class="text-xs text-[var(--muted-foreground)]">每次改动都会自动记录在这里，不用担心改坏。</p>
+      <div id="history-list" class="flex-1 overflow-y-auto space-y-2.5 pr-1"></div>
+    </aside>
+
+    <!-- Floating Context Chat Bubble (Triggered by Highlight OR 1-Tap Block Select) -->
+    <div
+      id="inline-chat-bubble"
+      class="hidden fixed left-1/2 -translate-x-1/2 bottom-20 z-40 w-[calc(100%-24px)] max-w-xl rounded-2xl border-2 border-[var(--primary)] bg-[var(--card)] shadow-xl p-3.5 sm:p-4 space-y-3"
+      role="dialog"
+      aria-label="就地对话修改"
+    >
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0 text-sm">
+          <span class="font-bold text-[var(--primary)]" id="bubble-target-label">已选中：活动时间</span>
+          <div id="bubble-quote" class="hidden mt-1 px-2.5 py-1 rounded-lg bg-[var(--secondary)] text-[var(--secondary-foreground)] text-xs truncate"></div>
+        </div>
+        <button
+          id="btn-close-bubble"
+          type="button"
+          class="tap-target shrink-0 px-2.5 py-1 rounded-lg border border-[var(--border)] text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+        >
+          ✕ 收起
+        </button>
+      </div>
+
+      <!-- 1-Tap Intent Chips (Zero Blank-Prompt Anxiety) -->
+      <div id="bubble-chips" class="flex flex-wrap gap-2"></div>
+
+      <!-- Conversational Input + Voice Button -->
+      <form id="bubble-form" class="flex items-center gap-2">
+        <input
+          id="bubble-input"
+          type="text"
+          placeholder="告诉我怎么改，比如“改到周日下午3点”"
+          class="tap-target flex-1 min-w-0 px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-sm sm:text-base placeholder:text-[var(--placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+        />
+        <button
+          id="btn-bubble-voice"
+          type="button"
+          class="tap-target shrink-0 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] text-sm font-medium hover:opacity-90 whitespace-nowrap"
+          title="用语音说话修改"
+        >
+          🎤 语音
+        </button>
+        <button
+          type="submit"
+          class="tap-target shrink-0 px-4 py-2 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-sm font-semibold hover:opacity-90 whitespace-nowrap"
+        >
+          更新
+        </button>
+      </form>
+    </div>
+
+    <!-- Global Bottom Chat Bar (Fallback when nothing is selected) -->
+    <div id="global-chat-dock" class="fixed bottom-0 left-0 right-0 z-30 bg-[var(--card)] border-t border-[var(--border)] px-3 sm:px-6 py-2.5">
+      <form id="global-form" class="max-w-3xl mx-auto flex items-center gap-2">
+        <input
+          id="global-input"
+          type="text"
+          placeholder="也可以直接说：“把地点改成海湾阳光活动室”或“字大一点”"
+          class="tap-target flex-1 min-w-0 px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-sm sm:text-base placeholder:text-[var(--placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+        />
+        <button
+          id="btn-global-voice"
+          type="button"
+          class="tap-target shrink-0 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] text-sm font-medium hover:opacity-90 whitespace-nowrap"
+        >
+          🎤 说话
+        </button>
+        <button
+          type="submit"
+          class="tap-target shrink-0 px-4 py-2 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-sm font-semibold hover:opacity-90 whitespace-nowrap"
+        >
+          发送
+        </button>
+      </form>
+    </div>
+
+    <!-- Native AI Settings Modal (Honest Engine Indicator + Optional In-Memory Session BYOK) -->
+    <div
+      id="ai-settings-modal"
+      class="hidden fixed inset-0 z-50 flex items-center justify-center p-4"
+      style="background: rgba(0, 0, 0, 0.45);"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ai-settings-title"
+    >
+      <div class="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--card)] shadow-2xl p-5 space-y-4">
+        <div class="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+          <h2 id="ai-settings-title" class="text-lg font-bold text-[var(--foreground)]">🤖 AI 助手设置</h2>
+          <button id="btn-close-ai-settings" type="button" class="tap-target px-3 py-1 rounded-xl border border-[var(--border)] text-sm font-medium">
+            关闭
+          </button>
+        </div>
+
+        <div id="ai-settings-status-box" class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3 text-sm text-[var(--foreground)]">
+          正在检测服务端 AI 状态...
+        </div>
+
+        <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+          服务端已原生支持 <code>ANTHROPIC_API_KEY</code>（Claude）、<code>OPENAI_API_KEY</code>（OpenAI）与 <code>GEMINI_API_KEY</code>（Gemini），通过 <code>POST /api/living-page/edit</code> 返回最小 JSON Patch。未配置密钥时会自动使用本地规则引擎演示。
+        </p>
+
+        <form id="ai-byok-form" class="space-y-3 pt-1">
+          <div class="text-xs font-semibold text-[var(--foreground)]">可选：仅在当前页面会话临时启用原生 AI（不写入本地存储或服务器）</div>
+          <label class="block space-y-1 text-xs">
+            <span class="text-[var(--muted-foreground)]">模型服务商</span>
+            <select id="ai-provider-select" class="tap-target w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-sm">
+              <option value="claude">Claude (Anthropic)</option>
+              <option value="openai">OpenAI</option>
+              <option value="gemini">Gemini (Google)</option>
+            </select>
+          </label>
+          <label class="block space-y-1 text-xs">
+            <span class="text-[var(--muted-foreground)]">临时 API Key</span>
+            <input
+              id="ai-key-input"
+              type="password"
+              autocomplete="off"
+              placeholder="sk-... / AIza..."
+              class="tap-target w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-sm"
+            />
+          </label>
+          <div class="flex items-center justify-end gap-2 pt-1">
+            <button id="btn-clear-ai-key" type="button" class="tap-target px-3 py-2 rounded-xl border border-[var(--border)] text-sm font-medium">
+              清除密钥
+            </button>
+            <button type="submit" class="tap-target px-4 py-2 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-sm font-semibold">
+              应用并检测
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script>
+      const BLOCK_LABELS = {
+        title: '活动标题',
+        subtitle: '副标题',
+        time: '时间安排',
+        location: '活动地点',
+        intro: '活动介绍',
+        tips: '温馨提醒',
+        rsvp: '参加方式'
+      };
+
+      const INITIAL_STATE = {
+        title: '周末海湾邻里茶话会',
+        subtitle: '带上家人和毛孩子，一起吹海风、喝热茶、聊家常',
+        time: '本周六 下午 2:00 – 4:30',
+        location: '海湾社区公园 · 东侧阳光草坪凉亭',
+        intro: '老邻居、新朋友都欢迎！现场准备了现泡花茶、手工绿豆糕和舒适折叠椅，不用拘束，随时来坐坐聊聊。',
+        tips: [
+          '建议穿舒服的平底鞋，海边微风可以带件薄外套',
+          '欢迎带上自家小狗，草坪边有饮水盆',
+          '长辈可从北门无障碍通道直达凉亭'
+        ],
+        rsvp: '点一下告诉大家你会来，或者直接微信群里回一声「来」就行',
+        theme: 'warm',
+        bigFont: false,
+        rsvpCount: 12
+      };
+
+      const CONTEXT_CHIPS = {
+        title: [
+          { label: '✨ 更亲切一点', prompt: '写得更亲切热情' },
+          { label: '✂️ 简短好读', prompt: '简短好读' },
+          { label: '改为「社区阳光下午茶」', prompt: '改成社区阳光下午茶' }
+        ],
+        subtitle: [
+          { label: '✨ 写得更亲切热情', prompt: '写得更亲切热情' },
+          { label: '🎉 加一句欢迎带孙辈', prompt: '加上欢迎带小朋友和孙辈' },
+          { label: '✂️ 简短好读', prompt: '简短好读' }
+        ],
+        time: [
+          { label: '改到周日下午3点', prompt: '改到周日下午3点' },
+          { label: '延长到5点半', prompt: '延长到下午5点半' },
+          { label: '改成下周六上午10点', prompt: '改成下周六上午10点' }
+        ],
+        location: [
+          { label: '改成室内社区活动室', prompt: '改成海湾社区室内活动室（下雨也不怕）' },
+          { label: '加上停车方便提示', prompt: '加上北门可免费停车' },
+          { label: '改为海滨长廊木椅区', prompt: '改成海滨长廊木椅区' }
+        ],
+        intro: [
+          { label: '✨ 写得更亲切热情', prompt: '写得更亲切热情' },
+          { label: '✂️ 简短好读', prompt: '简短好读' },
+          { label: '🎉 加一句欢迎带孙辈', prompt: '加上也欢迎带小朋友和孙辈一起来玩' },
+          { label: '🎨 换清新海风风格', prompt: '换清新海风风格' }
+        ],
+        tips: [
+          { label: '➕ 加一条：免费热茶点心', prompt: '加一条：现场免费提供热茶和小点心' },
+          { label: '☀️ 提醒带遮阳帽', prompt: '加一条：晴天记得带遮阳帽或太阳镜' },
+          { label: '✂️ 精简更好读', prompt: '简短好读' }
+        ],
+        rsvp: [
+          { label: '✨ 写得更亲切热情', prompt: '写得更亲切热情' },
+          { label: '改写为电话/微信都行', prompt: '改成微信群回复或打电话给小陈都可以' }
+        ]
+      };
+
+      const state = structuredClone(INITIAL_STATE);
+      let historyStack = [];
+      let selectionCtx = { blockId: null, selectedText: '', mode: 'none' };
+      let speaking = false;
+      let statusTimer = null;
+      let aiStatus = { aiConfigured: false, provider: 'local', model: 'deterministic-rules' };
+      let sessionAi = { provider: 'claude', apiKey: '' };
+
+      const el = (id) => document.getElementById(id);
+
+      function getAiHeaders() {
+        const headers = { 'Content-Type': 'application/json' };
+        if (sessionAi.apiKey && sessionAi.provider) {
+          headers['x-ai-provider'] = sessionAi.provider;
+          headers['x-ai-key'] = sessionAi.apiKey;
+        }
+        return headers;
+      }
+
+      function providerDisplayName(p) {
+        if (p === 'claude') return 'Claude';
+        if (p === 'openai') return 'OpenAI';
+        if (p === 'gemini') return 'Gemini';
+        return '本地规则';
+      }
+
+      function updateAiStatusUI() {
+        const pillLabel = el('ai-engine-label');
+        const box = el('ai-settings-status-box');
+        if (aiStatus.aiConfigured) {
+          pillLabel.textContent = `🤖 原生 AI: ${providerDisplayName(aiStatus.provider)}`;
+          box.textContent = `✅ 当前已启用原生 AI：${providerDisplayName(aiStatus.provider)}（模型：${aiStatus.model}）`;
+        } else {
+          pillLabel.textContent = '⚡ 本地演示引擎（接入 AI）';
+          box.textContent = '当前未检测到 API Key，正在使用本地确定性规则引擎演示划选与对话修改。';
+        }
+      }
+
+      async function refreshAiStatus() {
+        try {
+          const res = await fetch('/api/living-page/status', { headers: getAiHeaders() });
+          if (!res.ok) throw new Error('status_unavailable');
+          const data = await res.json();
+          if (data && data.ok) {
+            aiStatus = data;
+            updateAiStatusUI();
+          }
+        } catch {
+          aiStatus = { aiConfigured: false, provider: 'local', model: 'offline-local-rules' };
+          updateAiStatusUI();
+        }
+      }
+
+      function deepCopyState() {
+        return {
+          title: state.title,
+          subtitle: state.subtitle,
+          time: state.time,
+          location: state.location,
+          intro: state.intro,
+          tips: [...state.tips],
+          rsvp: state.rsvp,
+          theme: state.theme,
+          bigFont: state.bigFont
+        };
+      }
+
+      function restoreSnapshot(snap) {
+        state.title = snap.title;
+        state.subtitle = snap.subtitle;
+        state.time = snap.time;
+        state.location = snap.location;
+        state.intro = snap.intro;
+        state.tips = [...snap.tips];
+        state.rsvp = snap.rsvp;
+        state.theme = snap.theme;
+        state.bigFont = snap.bigFont;
+        renderPage();
+      }
+
+      function renderPage(flashBlockId = null) {
+        el('content-title').textContent = state.title;
+        el('content-subtitle').textContent = state.subtitle;
+        el('content-time').textContent = state.time;
+        el('content-location').textContent = state.location;
+        el('content-intro').textContent = state.intro;
+        el('content-rsvp').textContent = state.rsvp;
+        el('rsvp-count').textContent = String(state.rsvpCount);
+
+        const tipsUl = el('content-tips');
+        tipsUl.innerHTML = '';
+        for (const tip of state.tips) {
+          const li = document.createElement('li');
+          li.textContent = tip;
+          tipsUl.appendChild(li);
+        }
+
+        const canvas = el('view-living');
+        canvas.classList.toggle('big-font', state.bigFont);
+        canvas.classList.toggle('theme-warm', state.theme === 'warm');
+        canvas.classList.toggle('theme-sea', state.theme === 'sea');
+        el('theme-badge-label').textContent = state.theme === 'sea' ? '清新海风活页 · 实时同步' : '暖阳社区活页 · 实时同步';
+
+        const bigBtn = el('btn-big-font');
+        bigBtn.setAttribute('aria-pressed', String(state.bigFont));
+        bigBtn.classList.toggle('bg-[var(--primary)]', state.bigFont);
+        bigBtn.classList.toggle('text-[var(--primary-foreground)]', state.bigFont);
+
+        const undoBtn = el('btn-undo');
+        undoBtn.disabled = historyStack.length === 0;
+        el('undo-count').textContent = historyStack.length > 0 ? `(${historyStack.length})` : '';
+
+        if (flashBlockId) {
+          const node = document.querySelector(`[data-block-id="${flashBlockId}"]`);
+          if (node) {
+            node.classList.remove('diff-flash');
+            void node.offsetWidth;
+            node.classList.add('diff-flash');
+          }
+        }
+
+        renderHistoryList();
+      }
+
+      function renderHistoryList() {
+        const host = el('history-list');
+        host.innerHTML = '';
+        if (historyStack.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'text-sm text-[var(--muted-foreground)] py-6 text-center';
+          empty.textContent = '还没有修改记录。试试点一下页面上的任意卡片开始吧！';
+          host.appendChild(empty);
+          return;
+        }
+        [...historyStack].reverse().forEach((entry, revIdx) => {
+          const card = document.createElement('div');
+          card.className = 'rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-sm space-y-1';
+          card.innerHTML = `
+            <div class="flex items-center justify-between gap-2 text-xs text-[var(--muted-foreground)]">
+              <span>${entry.timeStr}</span>
+              <span class="font-medium text-[var(--primary)]">${entry.blockLabel}</span>
+            </div>
+            <div class="font-medium text-[var(--foreground)]">${entry.summary}</div>
+          `;
+          if (revIdx === 0) {
+            const tag = document.createElement('span');
+            tag.className = 'inline-block text-xs px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]';
+            tag.textContent = '最新一次改动';
+            card.appendChild(tag);
+          }
+          host.appendChild(card);
+        });
+      }
+
+      function flashStatusPill(label) {
+        el('status-text').textContent = label;
+        clearTimeout(statusTimer);
+        statusTimer = setTimeout(() => {
+          el('status-text').textContent = '已自动生效';
+        }, 2800);
+      }
+
+      function clearBlockSelectionVisuals() {
+        document.querySelectorAll('.editable-block.selected-block').forEach((n) => {
+          n.classList.remove('selected-block');
+        });
+      }
+
+      function openBubble({ blockId, selectedText = '', mode = 'block' }) {
+        selectionCtx = { blockId, selectedText: selectedText.trim(), mode };
+        clearBlockSelectionVisuals();
+        const blockEl = document.querySelector(`[data-block-id="${blockId}"]`);
+        if (blockEl) blockEl.classList.add('selected-block');
+
+        const label = BLOCK_LABELS[blockId] || '当前内容';
+        el('bubble-target-label').textContent =
+          mode === 'highlight' && selectedText
+            ? `已划选（${label}）`
+            : `已选中模块：${label}`;
+
+        const quoteEl = el('bubble-quote');
+        if (mode === 'highlight' && selectedText) {
+          quoteEl.textContent = `“${selectedText}”`;
+          quoteEl.classList.remove('hidden');
+        } else {
+          quoteEl.classList.add('hidden');
+        }
+
+        const chipsHost = el('bubble-chips');
+        chipsHost.innerHTML = '';
+        const chips = CONTEXT_CHIPS[blockId] || CONTEXT_CHIPS.intro;
+        for (const c of chips) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'tap-target px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] text-xs sm:text-sm font-medium hover:opacity-90 transition';
+          btn.textContent = c.label;
+          btn.addEventListener('click', () => {
+            applyConversationalUpdate({
+              targetBlockId: selectionCtx.blockId,
+              selectedText: selectionCtx.selectedText,
+              prompt: c.prompt
+            });
+          });
+          chipsHost.appendChild(btn);
+        }
+
+        el('inline-chat-bubble').classList.remove('hidden');
+        el('bubble-input').value = '';
+      }
+
+      function closeBubble() {
+        el('inline-chat-bubble').classList.add('hidden');
+        clearBlockSelectionVisuals();
+        selectionCtx = { blockId: null, selectedText: '', mode: 'none' };
+      }
+
+      function inferBlockFromPrompt(prompt) {
+        if (/字大|放大|大字|字小/.test(prompt)) return 'style';
+        if (/海风|清爽|暖阳|暖色|风格|配色/.test(prompt)) return 'style';
+        if (/地点|地址|位置|哪里|公园|活动室|停车|凉亭/.test(prompt)) return 'location';
+        if (/时间|周|星期|几点|下午|上午|延长|\d点|[一二三四五六七八九十两]点/.test(prompt)) return 'time';
+        if (/副标题/.test(prompt)) return 'subtitle';
+        if (/标题/.test(prompt)) return 'title';
+        if (/提醒|注意|带|热茶|点心|遮阳|外套/.test(prompt)) return 'tips';
+        if (/报名|参加|微信|电话/.test(prompt)) return 'rsvp';
+        return 'intro';
+      }
+
+      function extractReplacementValue(prompt) {
+        const m1 = prompt.match(/把(.+?)(?:改成|换成|改为|改到)(.+)/);
+        if (m1) return { from: m1[1].trim(), to: m1[2].trim().replace(/[。！!]+$/, '') };
+        const m2 = prompt.match(/(?:改成|换成|改为|改到|延长到)\s*(.+)/);
+        if (m2) return { from: '', to: m2[1].trim().replace(/[。！!]+$/, '') };
+        return null;
+      }
+
+      function applyPatchToState(patch) {
+        if (!patch || !patch.blockId) return 'title';
+        if (patch.blockId === 'style') {
+          if (typeof patch.bigFont === 'boolean') state.bigFont = patch.bigFont;
+          if (patch.theme === 'warm' || patch.theme === 'sea') state.theme = patch.theme;
+          return 'title';
+        }
+        if (patch.blockId === 'tips' && Array.isArray(patch.value)) {
+          state.tips = [...patch.value];
+          return 'tips';
+        }
+        if (typeof patch.value === 'string' && patch.blockId in state) {
+          state[patch.blockId] = patch.value;
+          return patch.blockId;
+        }
+        return 'intro';
+      }
+
+      function computeLocalPatch({ targetBlockId, selectedText = '', prompt }) {
+        const cleanPrompt = String(prompt || '').trim();
+        const blockId = targetBlockId || inferBlockFromPrompt(cleanPrompt);
+
+        if (/字大|放大|大字/.test(cleanPrompt)) {
+          return { blockId: 'style', bigFont: true, summary: '已开启大字模式，文字更好读' };
+        }
+        if (/字小|恢复字号|标准字/.test(cleanPrompt)) {
+          return { blockId: 'style', bigFont: false, summary: '已切回标准字号' };
+        }
+        if (/海风|清爽/.test(cleanPrompt)) {
+          return { blockId: 'style', theme: 'sea', summary: '已切换为「清新海风」风格' };
+        }
+        if (/暖阳|暖色/.test(cleanPrompt)) {
+          return { blockId: 'style', theme: 'warm', summary: '已切换为「暖阳米色」风格' };
+        }
+        if (blockId === 'tips') {
+          const nextTips = [...state.tips];
+          if (/删掉|去掉|不要/.test(cleanPrompt) && nextTips.length > 1) {
+            if (selectedText) {
+              const idx = nextTips.findIndex((t) => t.includes(selectedText));
+              if (idx >= 0) nextTips.splice(idx, 1);
+              else nextTips.pop();
+            } else {
+              nextTips.pop();
+            }
+            return { blockId: 'tips', value: nextTips, summary: '已移除一条温馨提醒' };
+          }
+          if (/简短|精简|短一点/.test(cleanPrompt)) {
+            return {
+              blockId: 'tips',
+              value: [
+                '穿平底鞋，带件薄外套',
+                '可带小狗，现场备有饮水盆',
+                '长辈走北门无障碍通道'
+              ],
+              summary: '已把提醒精简得更好读'
+            };
+          }
+          const newTip = cleanPrompt
+            .replace(/^(加一条|增加|加上|提醒)[:：\s]*/, '')
+            .replace(/[。！!]+$/, '') || '现场免费提供热茶和小点心';
+          nextTips.push(newTip);
+          return { blockId: 'tips', value: nextTips, summary: `已新增提醒：「${newTip}」` };
+        }
+
+        const currentVal = String(state[blockId] || '');
+        const label = BLOCK_LABELS[blockId] || '内容';
+        const rep = extractReplacementValue(cleanPrompt);
+        if (rep) {
+          if (selectedText && currentVal.includes(selectedText) && !rep.from) {
+            return { blockId, value: currentVal.replace(selectedText, rep.to), summary: `已把「${selectedText}」改为「${rep.to}」` };
+          }
+          if (rep.from && currentVal.includes(rep.from)) {
+            return { blockId, value: currentVal.replace(rep.from, rep.to), summary: `已把「${rep.from}」改为「${rep.to}」` };
+          }
+          if (blockId === 'time' && /延长到/.test(cleanPrompt)) {
+            return {
+              blockId: 'time',
+              value: currentVal.replace(/[–-].*$/, `– ${rep.to.replace(/^下午/, '')}`),
+              summary: `已延长结束时间至 ${rep.to}`
+            };
+          }
+          return { blockId, value: rep.to, summary: `已将${label}改为「${rep.to}」` };
+        }
+        if (/删掉|去掉|不要/.test(cleanPrompt) && selectedText && currentVal.includes(selectedText)) {
+          return { blockId, value: currentVal.replace(selectedText, '').replace(/\s+/g, ' ').trim(), summary: `已删掉「${selectedText}」` };
+        }
+        if (/亲切|热情|温暖/.test(cleanPrompt)) {
+          const map = {
+            title: '欢迎来坐坐！海湾邻里温暖茶话会',
+            subtitle: '叫上老朋友、带上家人和毛孩子，一起来喝杯热茶聊聊天',
+            rsvp: '点一下「我会去」，或者微信群里打个招呼，我们留好位置等您！',
+            intro: '诚挚邀请每一位老邻居和新朋友！我们准备了温热花茶、软糯绿豆糕和靠背椅子，不用带礼物，人来聊聊天就最开心。'
+          };
+          return { blockId, value: map[blockId] || map.intro, summary: `已把${label}改得更亲切热情` };
+        }
+        if (/简短|精简|短一点|好读/.test(cleanPrompt)) {
+          const map = {
+            title: '海湾邻里茶话会',
+            subtitle: '吹海风、喝热茶、聊家常',
+            intro: '欢迎邻里来喝热茶、吃点心、聊家常，有座椅，随时来坐！'
+          };
+          return { blockId, value: map[blockId] || map.intro, summary: `已把${label}改得更简短好读` };
+        }
+        if (/孙辈|小朋友|加一句|加上/.test(cleanPrompt)) {
+          const extra = cleanPrompt.replace(/^(加一句|加上|增加)[:：\s]*/, '');
+          const addition = /停车/.test(extra)
+            ? '（北门可免费停车）'
+            : /孙辈|小朋友/.test(extra)
+              ? ' 也非常欢迎带上小朋友和孙辈一起来草坪玩耍！'
+              : ` ${extra}`;
+          return { blockId, value: `${currentVal}${addition}`, summary: `已为${label}补充新内容` };
+        }
+        if (selectedText && currentVal.includes(selectedText)) {
+          return { blockId, value: currentVal.replace(selectedText, cleanPrompt), summary: `已将「${selectedText}」更新为「${cleanPrompt}」` };
+        }
+        return { blockId, value: `${currentVal}（${cleanPrompt}）`, summary: `已更新${label}：「${cleanPrompt}」` };
+      }
+
+      async function applyConversationalUpdate({ targetBlockId, selectedText = '', prompt }) {
+        const cleanPrompt = String(prompt || '').trim();
+        if (!cleanPrompt) return;
+
+        const beforeSnap = deepCopyState();
+        el('status-text').textContent = aiStatus.aiConfigured ? '🤖 AI 正在理解修改...' : '正在更新...';
+
+        let patch = null;
+        let usedEngine = 'local-fallback';
+
+        try {
+          const res = await fetch('/api/living-page/edit', {
+            method: 'POST',
+            headers: getAiHeaders(),
+            body: JSON.stringify({
+              state: beforeSnap,
+              targetBlockId: targetBlockId || null,
+              selectedText,
+              mode: selectionCtx.mode || (targetBlockId ? 'block' : 'global'),
+              instruction: cleanPrompt
+            })
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.ok && data?.patch) {
+              patch = data.patch;
+              usedEngine = data.engine || 'local-fallback';
+            }
+          }
+        } catch {
+          // Offline / standalone artifact preview: use built-in local rules
+        }
+
+        if (!patch) {
+          patch = computeLocalPatch({ targetBlockId, selectedText, prompt: cleanPrompt });
+        }
+
+        const flashId = applyPatchToState(patch);
+        const engineTag =
+          usedEngine === 'claude' || usedEngine === 'openai' || usedEngine === 'gemini'
+            ? `🤖 ${providerDisplayName(usedEngine)} 已自动更新`
+            : '✅ 已自动更新';
+
+        const timeStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        historyStack.push({
+          snapshot: beforeSnap,
+          summary: patch.summary,
+          blockLabel: patch.blockId === 'style' ? '页面外观' : (BLOCK_LABELS[patch.blockId] || '页面'),
+          timeStr
+        });
+
+        renderPage(flashId);
+        flashStatusPill(usedEngine === 'local-fallback' ? '✨ 已自动更新' : `🤖 ${providerDisplayName(usedEngine)} 已更新`);
+        el('confirm-text').textContent = `${engineTag}：${patch.summary}`;
+        el('confirm-banner').classList.remove('hidden');
+        closeBubble();
+        window.getSelection?.()?.removeAllRanges?.();
+      }
+
+      function undoLastChange() {
+        const last = historyStack.pop();
+        if (!last) return;
+        restoreSnapshot(last.snapshot);
+        flashStatusPill('↩️ 已恢复原样');
+        el('confirm-banner').classList.add('hidden');
+      }
+
+      function startVoiceInto(inputEl, btnEl) {
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const originalLabel = btnEl.textContent;
+        if (!SpeechRec) {
+          // Graceful simulation for browsers without Web Speech API
+          inputEl.value = inputEl.id === 'bubble-input' ? '改成周日下午4点' : '把地点改成海湾阳光活动室';
+          btnEl.textContent = '✅ 已听懂';
+          setTimeout(() => { btnEl.textContent = originalLabel; }, 1600);
+          inputEl.focus();
+          return;
+        }
+        try {
+          const rec = new SpeechRec();
+          rec.lang = 'zh-CN';
+          rec.interimResults = false;
+          btnEl.textContent = '🎙 请说话...';
+          rec.onresult = (evt) => {
+            const text = evt.results?.[0]?.[0]?.transcript || '';
+            if (text) inputEl.value = text;
+            btnEl.textContent = originalLabel;
+          };
+          rec.onerror = () => {
+            btnEl.textContent = originalLabel;
+          };
+          rec.onend = () => {
+            btnEl.textContent = originalLabel;
+          };
+          rec.start();
+        } catch {
+          btnEl.textContent = originalLabel;
+        }
+      }
+
+      function toggleReadAloud() {
+        const btn = el('btn-read-aloud');
+        const label = el('read-aloud-label');
+        if (!('speechSynthesis' in window)) {
+          flashStatusPill('当前浏览器不支持语音朗读');
+          return;
+        }
+        if (speaking) {
+          window.speechSynthesis.cancel();
+          speaking = false;
+          label.textContent = '朗读';
+          btn.setAttribute('aria-pressed', 'false');
+          return;
+        }
+        const text = `${state.title}。${state.subtitle}。时间：${state.time}。地点：${state.location}。${state.intro}。温馨提醒：${state.tips.join('；')}。${state.rsvp}`;
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'zh-CN';
+        utter.rate = 0.92;
+        utter.onend = () => {
+          speaking = false;
+          label.textContent = '朗读';
+          btn.setAttribute('aria-pressed', 'false');
+        };
+        speaking = true;
+        label.textContent = '停止朗读';
+        btn.setAttribute('aria-pressed', 'true');
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(utter);
+      }
+
+      // Bind Dual Selection: Highlight-to-Chat (Claude Artifact style) + 1-Tap Block Select
+      document.querySelectorAll('.editable-block').forEach((blockEl) => {
+        const blockId = blockEl.getAttribute('data-block-id');
+
+        const handlePointerUp = () => {
+          setTimeout(() => {
+            const sel = window.getSelection();
+            const text = sel ? sel.toString().trim() : '';
+            if (text.length >= 2 && blockEl.contains(sel.anchorNode)) {
+              openBubble({ blockId, selectedText: text, mode: 'highlight' });
+            }
+          }, 15);
+        };
+
+        blockEl.addEventListener('mouseup', handlePointerUp);
+        blockEl.addEventListener('touchend', handlePointerUp);
+
+        blockEl.addEventListener('click', (e) => {
+          if (e.target.closest('#btn-rsvp-demo')) return;
+          const sel = window.getSelection();
+          const text = sel ? sel.toString().trim() : '';
+          if (text.length >= 2 && blockEl.contains(sel.anchorNode)) {
+            openBubble({ blockId, selectedText: text, mode: 'highlight' });
+            return;
+          }
+          openBubble({ blockId, selectedText: '', mode: 'block' });
+        });
+      });
+
+      el('btn-rsvp-demo').addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.rsvpCount += 1;
+        el('rsvp-count').textContent = String(state.rsvpCount);
+        flashStatusPill('🙋 已记下您会来！');
+      });
+
+      el('bubble-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const prompt = el('bubble-input').value.trim();
+        if (!prompt) return;
+        applyConversationalUpdate({
+          targetBlockId: selectionCtx.blockId,
+          selectedText: selectionCtx.selectedText,
+          prompt
+        });
+      });
+
+      el('global-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const prompt = el('global-input').value.trim();
+        if (!prompt) return;
+        el('global-input').value = '';
+        applyConversationalUpdate({
+          targetBlockId: null,
+          selectedText: '',
+          prompt
+        });
+      });
+
+      el('btn-bubble-voice').addEventListener('click', () => startVoiceInto(el('bubble-input'), el('btn-bubble-voice')));
+      el('btn-global-voice').addEventListener('click', () => startVoiceInto(el('global-input'), el('btn-global-voice')));
+      el('btn-close-bubble').addEventListener('click', closeBubble);
+      el('btn-undo').addEventListener('click', undoLastChange);
+      el('btn-revert-edit').addEventListener('click', undoLastChange);
+      el('btn-keep-edit').addEventListener('click', () => el('confirm-banner').classList.add('hidden'));
+
+      el('btn-big-font').addEventListener('click', () => {
+        state.bigFont = !state.bigFont;
+        renderPage();
+        flashStatusPill(state.bigFont ? '🔍 已开启大字模式' : '🔍 已切回标准字号');
+      });
+
+      el('btn-read-aloud').addEventListener('click', toggleReadAloud);
+
+      el('btn-history').addEventListener('click', () => el('history-drawer').classList.remove('hidden'));
+      el('btn-close-history').addEventListener('click', () => el('history-drawer').classList.add('hidden'));
+
+      el('btn-share').addEventListener('click', () => {
+        el('share-banner').classList.remove('hidden');
+        navigator.clipboard?.writeText(window.location.href).catch(() => {});
+      });
+      el('btn-close-share').addEventListener('click', () => el('share-banner').classList.add('hidden'));
+
+      function setMode(mode) {
+        const isLiving = mode === 'living';
+        el('view-living').classList.toggle('hidden', !isLiving);
+        el('living-guide').classList.toggle('hidden', !isLiving);
+        el('global-chat-dock').classList.toggle('hidden', !isLiving);
+        el('view-workbench').classList.toggle('hidden', isLiving);
+        if (!isLiving) closeBubble();
+
+        el('tab-living').setAttribute('aria-selected', String(isLiving));
+        el('tab-workbench').setAttribute('aria-selected', String(!isLiving));
+        el('tab-living').className = isLiving
+          ? 'tap-target px-3 py-1.5 rounded-lg text-sm font-semibold transition bg-[var(--primary)] text-[var(--primary-foreground)] whitespace-nowrap'
+          : 'tap-target px-3 py-1.5 rounded-lg text-sm font-medium transition text-[var(--secondary-foreground)] hover:opacity-80 whitespace-nowrap';
+        el('tab-workbench').className = !isLiving
+          ? 'tap-target px-3 py-1.5 rounded-lg text-sm font-semibold transition bg-[var(--primary)] text-[var(--primary-foreground)] whitespace-nowrap'
+          : 'tap-target px-3 py-1.5 rounded-lg text-sm font-medium transition text-[var(--secondary-foreground)] hover:opacity-80 whitespace-nowrap';
+      }
+
+      el('tab-living').addEventListener('click', () => setMode('living'));
+      el('tab-workbench').addEventListener('click', () => setMode('workbench'));
+      el('btn-back-living').addEventListener('click', () => setMode('living'));
+
+      el('btn-ai-settings').addEventListener('click', () => {
+        el('ai-settings-modal').classList.remove('hidden');
+        refreshAiStatus();
+      });
+      el('btn-close-ai-settings').addEventListener('click', () => {
+        el('ai-settings-modal').classList.add('hidden');
+      });
+      el('ai-byok-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        sessionAi.provider = el('ai-provider-select').value;
+        sessionAi.apiKey = el('ai-key-input').value.trim();
+        await refreshAiStatus();
+      });
+      el('btn-clear-ai-key').addEventListener('click', async () => {
+        sessionAi = { provider: 'claude', apiKey: '' };
+        el('ai-key-input').value = '';
+        await refreshAiStatus();
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          closeBubble();
+          el('history-drawer').classList.add('hidden');
+          el('ai-settings-modal').classList.add('hidden');
+        }
+      });
+
+      renderPage();
+      refreshAiStatus();
+    </script>
+  </body>
+</html>

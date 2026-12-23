@@ -5,9 +5,40 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { MSG } from '../shared/protocol.js';
 import { RoomManager } from './roomManager.js';
+import { detectConfiguredProvider, editLivingPageWithAI } from './livingPageAi.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '../dist');
+const MAX_JSON_BODY_BYTES = 64 * 1024;
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let bytes = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > MAX_JSON_BODY_BYTES) {
+        const err = new Error('PAYLOAD_TOO_LARGE');
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf-8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        const err = new Error('INVALID_JSON');
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -32,16 +63,68 @@ export function createGameServer({
   const disconnectTimers = new Map(); // sessionToken -> timeout
   let nextPlayerSeq = 1;
 
-  const server = http.createServer((req, res) => {
-    if (req.url === '/health') {
+  const server = http.createServer(async (req, res) => {
+    const reqPath = (req.url || '/').split('?')[0];
+
+    if (reqPath === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, rooms: manager.rooms.size }));
       return;
     }
 
-    if (req.url === '/metrics') {
+    if (reqPath === '/metrics') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(manager.getMetrics(), null, 2));
+      return;
+    }
+
+    if (reqPath === '/api/living-page/status' && req.method === 'GET') {
+      const override = {
+        provider: req.headers['x-ai-provider'],
+        apiKey: req.headers['x-ai-key']
+      };
+      const info = detectConfiguredProvider(process.env, override);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          aiConfigured: info.provider !== 'local',
+          provider: info.provider,
+          model: info.model
+        })
+      );
+      return;
+    }
+
+    if (reqPath === '/api/living-page/edit' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const instruction = String(body?.instruction || '').trim();
+        if (!instruction) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: 'Missing instruction.' }));
+          return;
+        }
+        const override = {
+          provider: req.headers['x-ai-provider'],
+          apiKey: req.headers['x-ai-key']
+        };
+        const result = await editLivingPageWithAI({
+          state: body.state || {},
+          targetBlockId: body.targetBlockId || null,
+          selectedText: body.selectedText || '',
+          mode: body.mode || 'block',
+          instruction,
+          env: process.env,
+          override
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        const status = err?.statusCode || 500;
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || 'Request failed.' }));
+      }
       return;
     }
 
@@ -51,8 +134,11 @@ export function createGameServer({
       return;
     }
 
-    const reqPath = (req.url || '/').split('?')[0];
-    let filePath = path.join(DIST_DIR, reqPath === '/' ? 'index.html' : reqPath);
+    let targetFile = reqPath === '/' ? 'index.html' : reqPath;
+    if (reqPath === '/living-page' || reqPath === '/living-page/') {
+      targetFile = 'living-page.html';
+    }
+    let filePath = path.join(DIST_DIR, targetFile);
     if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       filePath = path.join(DIST_DIR, 'index.html');
     }
