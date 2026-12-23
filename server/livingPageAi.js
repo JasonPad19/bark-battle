@@ -13,33 +13,75 @@ export const BLOCK_LABELS = {
 
 const TEXT_BLOCKS = new Set(['title', 'subtitle', 'time', 'location', 'intro', 'rsvp']);
 
-export function detectConfiguredProvider(env = process.env, override = {}) {
-  const overrideProvider = String(override?.provider || '').trim().toLowerCase();
-  const overrideKey = String(override?.apiKey || '').trim();
+export class MemberSessionStore {
+  constructor() {
+    this.sessions = new Map();
+  }
 
-  if (overrideKey && ['claude', 'openai', 'gemini'].includes(overrideProvider)) {
-    if (overrideProvider === 'claude') {
-      return {
-        provider: 'claude',
-        model: env.ANTHROPIC_MODEL || 'claude-3-5-sonnet-latest',
-        apiKey: overrideKey
-      };
-    }
-    if (overrideProvider === 'openai') {
-      return {
-        provider: 'openai',
-        model: env.OPENAI_MODEL || 'gpt-4o-mini',
-        apiKey: overrideKey,
-        baseUrl: (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '')
-      };
-    }
+  sanitizeSessionId(rawId) {
+    const clean = String(rawId || 'default_member').trim().slice(0, 64);
+    return clean || 'default_member';
+  }
+
+  formatMember(rec) {
     return {
-      provider: 'gemini',
-      model: env.GEMINI_MODEL || 'gemini-2.5-flash',
-      apiKey: overrideKey
+      sessionId: rec.sessionId,
+      name: rec.name,
+      tier: rec.tier,
+      usedEdits: rec.usedEdits,
+      monthlyLimit: rec.monthlyLimit,
+      remainingEdits: rec.monthlyLimit === null ? null : Math.max(0, rec.monthlyLimit - rec.usedEdits)
     };
   }
 
+  getOrCreate(rawSessionId) {
+    const sessionId = this.sanitizeSessionId(rawSessionId);
+    if (!this.sessions.has(sessionId)) {
+      this.sessions.set(sessionId, {
+        sessionId,
+        name: '社区会员',
+        tier: 'pro',
+        usedEdits: 0,
+        monthlyLimit: null
+      });
+    }
+    return this.formatMember(this.sessions.get(sessionId));
+  }
+
+  setTier(rawSessionId, tier) {
+    const sessionId = this.sanitizeSessionId(rawSessionId);
+    this.getOrCreate(sessionId);
+    const rec = this.sessions.get(sessionId);
+    const cleanTier = tier === 'free' ? 'free' : 'pro';
+    rec.tier = cleanTier;
+    rec.monthlyLimit = cleanTier === 'free' ? 20 : null;
+    if (cleanTier === 'pro') {
+      rec.usedEdits = Math.min(rec.usedEdits, 9999);
+    }
+    return this.formatMember(rec);
+  }
+
+  consumeEdit(rawSessionId) {
+    const sessionId = this.sanitizeSessionId(rawSessionId);
+    this.getOrCreate(sessionId);
+    const rec = this.sessions.get(sessionId);
+    if (rec.monthlyLimit !== null && rec.usedEdits >= rec.monthlyLimit) {
+      return { allowed: false, member: this.formatMember(rec) };
+    }
+    rec.usedEdits += 1;
+    return { allowed: true, member: this.formatMember(rec) };
+  }
+}
+
+export function detectConfiguredProvider(env = process.env) {
+  const geminiKey = env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
+  if (geminiKey) {
+    return {
+      provider: 'gemini',
+      model: env.GEMINI_MODEL || 'gemini-2.5-flash',
+      apiKey: geminiKey
+    };
+  }
   if (env.ANTHROPIC_API_KEY) {
     return {
       provider: 'claude',
@@ -53,13 +95,6 @@ export function detectConfiguredProvider(env = process.env, override = {}) {
       model: env.OPENAI_MODEL || 'gpt-4o-mini',
       apiKey: env.OPENAI_API_KEY,
       baseUrl: (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '')
-    };
-  }
-  if (env.GEMINI_API_KEY) {
-    return {
-      provider: 'gemini',
-      model: env.GEMINI_MODEL || 'gemini-2.5-flash',
-      apiKey: env.GEMINI_API_KEY
     };
   }
 
@@ -448,10 +483,9 @@ export async function editLivingPageWithAI({
   mode,
   instruction,
   env = process.env,
-  override = {},
   fetchImpl = fetch
 }) {
-  const cfg = detectConfiguredProvider(env, override);
+  const cfg = detectConfiguredProvider(env);
 
   if (cfg.provider !== 'local') {
     try {

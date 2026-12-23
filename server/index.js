@@ -5,11 +5,41 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { MSG } from '../shared/protocol.js';
 import { RoomManager } from './roomManager.js';
-import { detectConfiguredProvider, editLivingPageWithAI } from './livingPageAi.js';
+import {
+  MemberSessionStore,
+  detectConfiguredProvider,
+  editLivingPageWithAI
+} from './livingPageAi.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '../dist');
 const MAX_JSON_BODY_BYTES = 64 * 1024;
+
+function loadDotEnv() {
+  const envPath = path.resolve(__dirname, '../.env');
+  if (!fs.existsSync(envPath)) return;
+  try {
+    const lines = fs.readFileSync(envPath, 'utf-8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (key && process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  } catch {
+    // Ignore unreadable .env
+  }
+}
+
+loadDotEnv();
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -59,6 +89,7 @@ export function createGameServer({
   reconnectGraceMs = 12000
 } = {}) {
   const manager = new RoomManager();
+  const memberStore = new MemberSessionStore();
   const sockets = new Map(); // playerId -> ws
   const disconnectTimers = new Map(); // sessionToken -> timeout
   let nextPlayerSeq = 1;
@@ -79,20 +110,35 @@ export function createGameServer({
     }
 
     if (reqPath === '/api/living-page/status' && req.method === 'GET') {
-      const override = {
-        provider: req.headers['x-ai-provider'],
-        apiKey: req.headers['x-ai-key']
-      };
-      const info = detectConfiguredProvider(process.env, override);
+      const sessionId = req.headers['x-member-session'] || 'default_member';
+      const info = detectConfiguredProvider(process.env);
+      const member = memberStore.getOrCreate(sessionId);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
           ok: true,
           aiConfigured: info.provider !== 'local',
           provider: info.provider,
-          model: info.model
+          model: info.model,
+          member
         })
       );
+      return;
+    }
+
+    if (reqPath === '/api/living-page/member' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const sessionId = req.headers['x-member-session'] || 'default_member';
+        const tier = body?.tier === 'free' ? 'free' : 'pro';
+        const member = memberStore.setTier(sessionId, tier);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, member }));
+      } catch (err) {
+        const status = err?.statusCode || 500;
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || 'Request failed.' }));
+      }
       return;
     }
 
@@ -105,21 +151,30 @@ export function createGameServer({
           res.end(JSON.stringify({ ok: false, error: 'Missing instruction.' }));
           return;
         }
-        const override = {
-          provider: req.headers['x-ai-provider'],
-          apiKey: req.headers['x-ai-key']
-        };
+        const sessionId = req.headers['x-member-session'] || 'default_member';
+        const quota = memberStore.consumeEdit(sessionId);
+        if (!quota.allowed) {
+          res.writeHead(402, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: 'QUOTA_EXCEEDED',
+              message: '本月免费体验次数已用完，切换为尊享会员即可继续无限次修改',
+              member: quota.member
+            })
+          );
+          return;
+        }
         const result = await editLivingPageWithAI({
           state: body.state || {},
           targetBlockId: body.targetBlockId || null,
           selectedText: body.selectedText || '',
           mode: body.mode || 'block',
           instruction,
-          env: process.env,
-          override
+          env: process.env
         });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(result));
+        res.end(JSON.stringify({ ...result, member: quota.member }));
       } catch (err) {
         const status = err?.statusCode || 500;
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  MemberSessionStore,
   applyLocalIntentPatch,
   detectConfiguredProvider,
   editLivingPageWithAI,
@@ -19,25 +20,59 @@ const BASE_STATE = {
   bigFont: false
 };
 
-describe('Living Page Native AI Patch Engine', () => {
-  it('detects provider priority: BYOK override > Claude > OpenAI > Gemini > local', () => {
+describe('Living Page Gemini-First AI & Member Gateway', () => {
+  it('prioritizes Gemini (GEMINI_API_KEY / GOOGLE_API_KEY) ahead of Claude and OpenAI', () => {
     expect(detectConfiguredProvider({}).provider).toBe('local');
-    expect(detectConfiguredProvider({ GEMINI_API_KEY: 'gem_k' }).provider).toBe('gemini');
-    expect(detectConfiguredProvider({ GEMINI_API_KEY: 'gem_k', OPENAI_API_KEY: 'oa_k' }).provider).toBe('openai');
+    expect(detectConfiguredProvider({ OPENAI_API_KEY: 'oa_k' }).provider).toBe('openai');
     expect(
       detectConfiguredProvider({
-        GEMINI_API_KEY: 'gem_k',
         OPENAI_API_KEY: 'oa_k',
         ANTHROPIC_API_KEY: 'cl_k'
       }).provider
     ).toBe('claude');
+    expect(
+      detectConfiguredProvider({
+        OPENAI_API_KEY: 'oa_k',
+        ANTHROPIC_API_KEY: 'cl_k',
+        GEMINI_API_KEY: 'gem_k'
+      }).provider
+    ).toBe('gemini');
+    expect(
+      detectConfiguredProvider({
+        ANTHROPIC_API_KEY: 'cl_k',
+        GOOGLE_API_KEY: 'google_k'
+      }).provider
+    ).toBe('gemini');
+  });
 
-    const byok = detectConfiguredProvider(
-      { ANTHROPIC_API_KEY: 'server_claude' },
-      { provider: 'gemini', apiKey: 'byok_gem' }
-    );
-    expect(byok.provider).toBe('gemini');
-    expect(byok.apiKey).toBe('byok_gem');
+  it('tracks MemberSessionStore tiers and enforces monthly quota for free tier', () => {
+    const store = new MemberSessionStore();
+    const initial = store.getOrCreate('sess_1');
+    expect(initial.tier).toBe('pro');
+    expect(initial.monthlyLimit).toBeNull();
+    expect(initial.remainingEdits).toBeNull();
+
+    // Pro allows unlimited edits
+    expect(store.consumeEdit('sess_1').allowed).toBe(true);
+    expect(store.getOrCreate('sess_1').usedEdits).toBe(1);
+
+    // Switch fresh session to free (20/mo) and exhaust quota
+    const free = store.setTier('sess_free', 'free');
+    expect(free.tier).toBe('free');
+    expect(free.monthlyLimit).toBe(20);
+    expect(free.remainingEdits).toBe(20);
+
+    for (let i = 0; i < 20; i++) {
+      expect(store.consumeEdit('sess_free').allowed).toBe(true);
+    }
+    const blocked = store.consumeEdit('sess_free');
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.member.remainingEdits).toBe(0);
+
+    // Upgrade back to pro unblocks immediately
+    const upgraded = store.setTier('sess_free', 'pro');
+    expect(upgraded.tier).toBe('pro');
+    expect(store.consumeEdit('sess_free').allowed).toBe(true);
   });
 
   it('extracts JSON from fenced output and validates patch schemas strictly', () => {
@@ -116,67 +151,6 @@ describe('Living Page Native AI Patch Engine', () => {
     expect(stylePatch).toMatchObject({ blockId: 'style', bigFont: true });
   });
 
-  it('calls Claude API when ANTHROPIC_API_KEY is configured and returns validated JSON patch', async () => {
-    const mockFetch = vi.fn(async () => ({
-      ok: true,
-      json: async () => ({
-        content: [
-          {
-            text: JSON.stringify({
-              blockId: 'time',
-              value: '本周日下午 3:00 – 5:00',
-              summary: 'Claude 已将时间改为本周日下午3点到5点'
-            })
-          }
-        ]
-      })
-    }));
-
-    const res = await editLivingPageWithAI({
-      state: BASE_STATE,
-      targetBlockId: 'time',
-      instruction: '改到周日下午3点到5点',
-      env: { ANTHROPIC_API_KEY: 'test_claude_key' },
-      fetchImpl: mockFetch
-    });
-
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect(mockFetch.mock.calls[0][0]).toBe('https://api.anthropic.com/v1/messages');
-    expect(res.engine).toBe('claude');
-    expect(res.fallbackReason).toBeNull();
-    expect(res.patch.value).toBe('本周日下午 3:00 – 5:00');
-  });
-
-  it('calls OpenAI API when OPENAI_API_KEY is configured', async () => {
-    const mockFetch = vi.fn(async () => ({
-      ok: true,
-      json: async () => ({
-        choices: [
-          {
-            message: {
-              content: JSON.stringify({
-                blockId: 'location',
-                value: '社区室内暖气活动厅',
-                summary: 'OpenAI 已更新地点'
-              })
-            }
-          }
-        ]
-      })
-    }));
-
-    const res = await editLivingPageWithAI({
-      state: BASE_STATE,
-      instruction: '把地点改成社区室内暖气活动厅',
-      env: { OPENAI_API_KEY: 'test_oa_key' },
-      fetchImpl: mockFetch
-    });
-
-    expect(mockFetch.mock.calls[0][0]).toContain('/chat/completions');
-    expect(res.engine).toBe('openai');
-    expect(res.patch.blockId).toBe('location');
-  });
-
   it('calls Gemini API when GEMINI_API_KEY is configured', async () => {
     const mockFetch = vi.fn(async () => ({
       ok: true,
@@ -212,13 +186,43 @@ describe('Living Page Native AI Patch Engine', () => {
     expect(res.patch.blockId).toBe('intro');
   });
 
+  it('calls Claude API when ANTHROPIC_API_KEY is configured and no Gemini key is present', async () => {
+    const mockFetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        content: [
+          {
+            text: JSON.stringify({
+              blockId: 'time',
+              value: '本周日下午 3:00 – 5:00',
+              summary: 'Claude 已将时间改为本周日下午3点到5点'
+            })
+          }
+        ]
+      })
+    }));
+
+    const res = await editLivingPageWithAI({
+      state: BASE_STATE,
+      targetBlockId: 'time',
+      instruction: '改到周日下午3点到5点',
+      env: { ANTHROPIC_API_KEY: 'test_claude_key' },
+      fetchImpl: mockFetch
+    });
+
+    expect(mockFetch.mock.calls[0][0]).toBe('https://api.anthropic.com/v1/messages');
+    expect(res.engine).toBe('claude');
+    expect(res.fallbackReason).toBeNull();
+    expect(res.patch.value).toBe('本周日下午 3:00 – 5:00');
+  });
+
   it('gracefully falls back to local deterministic rules on provider HTTP failure', async () => {
     const mockFetch = vi.fn(async () => ({ ok: false, status: 500 }));
     const res = await editLivingPageWithAI({
       state: BASE_STATE,
       targetBlockId: 'time',
       instruction: '改成周日下午4点',
-      env: { ANTHROPIC_API_KEY: 'test_claude_key' },
+      env: { GEMINI_API_KEY: 'test_gem_key' },
       fetchImpl: mockFetch
     });
 
